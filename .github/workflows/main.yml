@@ -5,45 +5,37 @@ on:
     branches: [ "main", "master" ]
   pull_request:
     branches: [ "main", "master" ]
-  workflow_dispatch: # Позволяет запускать сборку вручную из вкладки Actions
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
-      # 1. Получаем исходный код репозитория
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Устанавливаем JDK (для современных проектов на AGP 8+ используйте 17 или 21)
-      - name: Set up JDK
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      # 3. Настраиваем Android SDK (при необходимости можно раскомментировать установку конкретных компонентов)
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        # with:
-        #   api-level: 34
-        #   build-tools: '34.0.0'
-
-      # 4. Настраиваем Gradle и кэшируем зависимости (wrapper, jars, кэш сборки)
-      - name: Set up Gradle & cache dependencies
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # 5. Выдаём права на запуск Gradle Wrapper и скачиваем/собираем с зависимостями
-      - name: Build Debug APK
+      - name: Accept SDK licenses & build APK
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.daemon=false"
         run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
           chmod +x ./gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      # 6. Загружаем готовый APK в артефакты GitHub Actions
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
+          name: app-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
