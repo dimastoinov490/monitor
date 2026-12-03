@@ -1,0 +1,900 @@
+package com.example.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.SettingsBackupRestore
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.CommandLogEntry
+import com.example.DiagnosticStep
+import com.example.R
+import com.example.StepStatus
+import com.example.WifiHardwareInfo
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalDiagnosticColors
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun HardwareInfoCard(
+  hardware: WifiHardwareInfo,
+  modifier: Modifier = Modifier,
+) {
+  val diagColors = LocalDiagnosticColors.current
+
+  Surface(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("hardware_info_card"),
+    shape = MaterialTheme.shapes.large,
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, diagColors.cardBorder),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(40.dp)
+              .clip(RoundedCornerShape(10.dp))
+              .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Wifi,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+          Column {
+            Text(
+              text = stringResource(R.string.hardware_card_title),
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = hardware.deviceModel.ifBlank { stringResource(R.string.hardware_not_detected) },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        when {
+          hardware.isDetecting -> {
+            StatusPill(
+              text = "Сканирование…",
+              color = MaterialTheme.colorScheme.primary,
+              background = MaterialTheme.colorScheme.primaryContainer,
+            )
+          }
+          hardware.rootGranted == true -> {
+            StatusPill(
+              text = "Root OK",
+              color = diagColors.success,
+              background = diagColors.successContainer,
+            )
+          }
+          hardware.rootGranted == false -> {
+            StatusPill(
+              text = "Нет Root",
+              color = diagColors.error,
+              background = diagColors.errorContainer,
+            )
+          }
+          else -> {
+            StatusPill(
+              text = "Ожидание",
+              color = diagColors.pending,
+              background = diagColors.pendingContainer,
+            )
+          }
+        }
+      }
+
+      if (!hardware.detectionError.isNullOrBlank()) {
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = diagColors.warningContainer,
+          border = BorderStroke(1.dp, diagColors.warning.copy(alpha = 0.25f)),
+        ) {
+          Text(
+            text = hardware.detectionError,
+            style = MaterialTheme.typography.bodySmall,
+            color = diagColors.warning,
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+          )
+        }
+      }
+
+      HorizontalDivider(color = diagColors.cardBorder)
+
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        HardwareSpecRow(
+          label = stringResource(R.string.hardware_label_interface),
+          value = buildString {
+            append(hardware.interfaceName ?: stringResource(R.string.hardware_not_detected))
+            if (!hardware.phyName.isNullOrBlank()) append(" (${hardware.phyName})")
+          },
+          monospace = true,
+        )
+        HardwareSpecRow(
+          label = stringResource(R.string.hardware_label_current_mode),
+          value = hardware.currentMode ?: "—",
+          monospace = true,
+        )
+        HardwareSpecRow(
+          label = stringResource(R.string.hardware_label_driver),
+          value = listOfNotNull(hardware.driverName, hardware.chipsetInfo)
+            .joinToString(" · ")
+            .ifBlank { "—" },
+          monospace = true,
+        )
+        HardwareSpecRow(
+          label = stringResource(R.string.hardware_label_kernel),
+          value = hardware.kernelVersion,
+          monospace = true,
+        )
+      }
+
+      if (hardware.supportedBands.isNotEmpty() || hardware.supportedModes.isNotEmpty()) {
+        HorizontalDivider(color = diagColors.cardBorder)
+      }
+
+      if (hardware.supportedBands.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = stringResource(R.string.hardware_label_bands),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            hardware.supportedBands.forEach { band ->
+              CapabilityChip(
+                label = band,
+                highlighted = false,
+              )
+            }
+          }
+        }
+      }
+
+      if (hardware.supportedModes.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = stringResource(R.string.hardware_label_modes),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            hardware.supportedModes.forEach { mode ->
+              CapabilityChip(
+                label = mode,
+                highlighted = mode.equals("monitor", ignoreCase = true),
+              )
+            }
+          }
+        }
+      }
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Memory,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.size(14.dp),
+        )
+        Text(
+          text = stringResource(R.string.hardware_internal_only_note),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun HardwareSpecRow(
+  label: String,
+  value: String,
+  monospace: Boolean = false,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.Top,
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.bodySmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.weight(0.42f),
+    )
+    Text(
+      text = value,
+      style = if (monospace) {
+        MaterialTheme.typography.bodySmall.copy(
+          fontFamily = JetBrainsMonoFontFamily,
+          fontWeight = FontWeight.Medium,
+        )
+      } else {
+        MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
+      },
+      color = MaterialTheme.colorScheme.onSurface,
+      modifier = Modifier.weight(0.58f),
+    )
+  }
+}
+
+@Composable
+private fun CapabilityChip(
+  label: String,
+  highlighted: Boolean,
+) {
+  val diagColors = LocalDiagnosticColors.current
+  val bgColor = if (highlighted) diagColors.successContainer else diagColors.mutedSurface
+  val borderColor = if (highlighted) diagColors.success.copy(alpha = 0.35f) else diagColors.cardBorder
+  val textColor = if (highlighted) diagColors.success else MaterialTheme.colorScheme.onSurface
+
+  Surface(
+    shape = RoundedCornerShape(8.dp),
+    color = bgColor,
+    border = BorderStroke(1.dp, borderColor),
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall.copy(
+        fontFamily = JetBrainsMonoFontFamily,
+        fontWeight = FontWeight.Medium,
+      ),
+      color = textColor,
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+    )
+  }
+}
+
+@Composable
+fun ActionControlsSection(
+  isRunningDiagnostics: Boolean,
+  isRestoringManagedMode: Boolean,
+  onRunDiagnostics: () -> Unit,
+  onRestoreManagedMode: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val busy = isRunningDiagnostics || isRestoringManagedMode
+
+  BoxWithConstraints(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("actions_row"),
+  ) {
+    val useRow = maxWidth >= 520.dp
+    if (useRow) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        RunDiagnosticsButton(
+          isRunning = isRunningDiagnostics,
+          enabled = !busy,
+          onClick = onRunDiagnostics,
+          modifier = Modifier.weight(1f),
+        )
+        RestoreManagedButton(
+          isRestoring = isRestoringManagedMode,
+          enabled = !busy,
+          onClick = onRestoreManagedMode,
+          modifier = Modifier.weight(1f),
+        )
+      }
+    } else {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        RunDiagnosticsButton(
+          isRunning = isRunningDiagnostics,
+          enabled = !busy,
+          onClick = onRunDiagnostics,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        RestoreManagedButton(
+          isRestoring = isRestoringManagedMode,
+          enabled = !busy,
+          onClick = onRestoreManagedMode,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun RunDiagnosticsButton(
+  isRunning: Boolean,
+  enabled: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Button(
+    onClick = onClick,
+    enabled = enabled,
+    modifier = modifier
+      .heightIn(min = 48.dp)
+      .testTag("run_diagnostics_button"),
+    shape = MaterialTheme.shapes.medium,
+    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    colors = ButtonDefaults.buttonColors(
+      containerColor = MaterialTheme.colorScheme.primary,
+      contentColor = MaterialTheme.colorScheme.onPrimary,
+    ),
+  ) {
+    if (isRunning) {
+      CircularProgressIndicator(
+        modifier = Modifier.size(18.dp),
+        strokeWidth = 2.dp,
+        color = MaterialTheme.colorScheme.onPrimary,
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = stringResource(R.string.action_running_diagnostics),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    } else {
+      Icon(
+        imageVector = Icons.Rounded.PlayArrow,
+        contentDescription = null,
+        modifier = Modifier.size(20.dp),
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = stringResource(R.string.action_run_diagnostics),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+private fun RestoreManagedButton(
+  isRestoring: Boolean,
+  enabled: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  OutlinedButton(
+    onClick = onClick,
+    enabled = enabled,
+    modifier = modifier
+      .heightIn(min = 48.dp)
+      .testTag("restore_managed_button"),
+    shape = MaterialTheme.shapes.medium,
+    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+  ) {
+    if (isRestoring) {
+      CircularProgressIndicator(
+        modifier = Modifier.size(18.dp),
+        strokeWidth = 2.dp,
+        color = MaterialTheme.colorScheme.primary,
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = stringResource(R.string.action_restoring_managed),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    } else {
+      Icon(
+        imageVector = Icons.Rounded.SettingsBackupRestore,
+        contentDescription = null,
+        modifier = Modifier.size(18.dp),
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = stringResource(R.string.action_restore_managed),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+fun DiagnosticChecklistSection(
+  steps: List<DiagnosticStep>,
+  modifier: Modifier = Modifier,
+) {
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("diagnostic_checklist"),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    Text(
+      text = stringResource(R.string.checklist_section_title),
+      style = MaterialTheme.typography.titleMedium,
+      color = MaterialTheme.colorScheme.onBackground,
+      modifier = Modifier.padding(horizontal = 2.dp),
+    )
+
+    steps.forEach { step ->
+      DiagnosticStepCard(step = step)
+    }
+  }
+}
+
+@Composable
+private fun DiagnosticStepCard(step: DiagnosticStep) {
+  val diagColors = LocalDiagnosticColors.current
+
+  val statusColor: Color
+  val statusBg: Color
+  val statusLabel: String
+  when (step.status) {
+    StepStatus.PENDING -> {
+      statusColor = diagColors.pending
+      statusBg = diagColors.pendingContainer
+      statusLabel = stringResource(R.string.status_pending)
+    }
+    StepStatus.RUNNING -> {
+      statusColor = MaterialTheme.colorScheme.primary
+      statusBg = MaterialTheme.colorScheme.primaryContainer
+      statusLabel = stringResource(R.string.status_running)
+    }
+    StepStatus.SUCCESS -> {
+      statusColor = diagColors.success
+      statusBg = diagColors.successContainer
+      statusLabel = stringResource(R.string.status_success)
+    }
+    StepStatus.PARTIAL -> {
+      statusColor = diagColors.warning
+      statusBg = diagColors.warningContainer
+      statusLabel = stringResource(R.string.status_partial)
+    }
+    StepStatus.FAILED -> {
+      statusColor = diagColors.error
+      statusBg = diagColors.errorContainer
+      statusLabel = stringResource(R.string.status_failed)
+    }
+  }
+
+  val animatedBorder by animateColorAsState(
+    targetValue = if (step.status == StepStatus.RUNNING) {
+      MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+    } else {
+      diagColors.cardBorder
+    },
+    label = "step_border",
+  )
+
+  Surface(
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("diagnostic_step_${step.number}"),
+    shape = MaterialTheme.shapes.medium,
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, animatedBorder),
+  ) {
+    Row(
+      modifier = Modifier.padding(14.dp),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      verticalAlignment = Alignment.Top,
+    ) {
+      Box(
+        modifier = Modifier
+          .size(36.dp)
+          .clip(CircleShape)
+          .background(statusBg),
+        contentAlignment = Alignment.Center,
+      ) {
+        when (step.status) {
+          StepStatus.PENDING -> Icon(
+            imageVector = Icons.Rounded.RadioButtonUnchecked,
+            contentDescription = statusLabel,
+            tint = statusColor,
+            modifier = Modifier.size(18.dp),
+          )
+          StepStatus.RUNNING -> CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp,
+            color = statusColor,
+          )
+          StepStatus.SUCCESS -> Icon(
+            imageVector = Icons.Rounded.CheckCircle,
+            contentDescription = statusLabel,
+            tint = statusColor,
+            modifier = Modifier.size(20.dp),
+          )
+          StepStatus.PARTIAL -> Icon(
+            imageVector = Icons.Rounded.WarningAmber,
+            contentDescription = statusLabel,
+            tint = statusColor,
+            modifier = Modifier.size(20.dp),
+          )
+          StepStatus.FAILED -> Icon(
+            imageVector = Icons.Rounded.Cancel,
+            contentDescription = statusLabel,
+            tint = statusColor,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+      }
+
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = step.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          StatusPill(
+            text = statusLabel,
+            color = statusColor,
+            background = statusBg,
+          )
+        }
+
+        Text(
+          text = step.detail,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun StatusPill(
+  text: String,
+  color: Color,
+  background: Color,
+) {
+  Surface(
+    shape = RoundedCornerShape(999.dp),
+    color = background,
+  ) {
+    Text(
+      text = text,
+      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+      color = color,
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+      maxLines = 1,
+    )
+  }
+}
+
+@Composable
+fun LogsAndDriverSection(
+  commandLogs: List<CommandLogEntry>,
+  rawDriverOutput: String,
+  onCopyReport: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val diagColors = LocalDiagnosticColors.current
+  var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+
+  Surface(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("logs_panel"),
+    shape = MaterialTheme.shapes.large,
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, diagColors.cardBorder),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Terminal,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+          )
+          Text(
+            text = stringResource(R.string.logs_section_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+
+        TextButton(
+          onClick = onCopyReport,
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("copy_report_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ContentCopy,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(text = stringResource(R.string.logs_copy_report))
+        }
+      }
+
+      SingleChoiceSegmentedButtonRow(
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        SegmentedButton(
+          selected = selectedTab == 0,
+          onClick = { selectedTab = 0 },
+          shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+          modifier = Modifier.testTag("tab_command_logs"),
+          colors = SegmentedButtonDefaults.colors(
+            activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            inactiveContainerColor = MaterialTheme.colorScheme.surface,
+            inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+          ),
+        ) {
+          Text(
+            text = "${stringResource(R.string.logs_tab_commands)} (${commandLogs.size})",
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        SegmentedButton(
+          selected = selectedTab == 1,
+          onClick = { selectedTab = 1 },
+          shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+          modifier = Modifier.testTag("tab_raw_driver"),
+          colors = SegmentedButtonDefaults.colors(
+            activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            inactiveContainerColor = MaterialTheme.colorScheme.surface,
+            inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+          ),
+        ) {
+          Text(
+            text = stringResource(R.string.logs_tab_raw_driver),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 180.dp, max = 380.dp)
+          .clip(MaterialTheme.shapes.small)
+          .background(diagColors.mutedSurface)
+          .border(1.dp, diagColors.cardBorder, MaterialTheme.shapes.small)
+          .padding(12.dp),
+      ) {
+        if (selectedTab == 0) {
+          if (commandLogs.isEmpty()) {
+            Text(
+              text = stringResource(R.string.logs_empty),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          } else {
+            val vScroll = rememberScrollState()
+            SelectionContainer {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .verticalScroll(vScroll),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                commandLogs.forEach { entry ->
+                  CommandLogBlock(entry = entry)
+                }
+              }
+            }
+          }
+        } else {
+          if (rawDriverOutput.isBlank()) {
+            Text(
+              text = stringResource(R.string.raw_driver_empty),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          } else {
+            val vScroll = rememberScrollState()
+            val hScroll = rememberScrollState()
+            SelectionContainer {
+              Text(
+                text = rawDriverOutput,
+                style = MaterialTheme.typography.bodySmall.copy(
+                  fontFamily = JetBrainsMonoFontFamily,
+                  fontSize = 11.5.sp,
+                  lineHeight = 16.sp,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .verticalScroll(vScroll)
+                  .horizontalScroll(hScroll),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CommandLogBlock(entry: CommandLogEntry) {
+  val diagColors = LocalDiagnosticColors.current
+  val exitOk = entry.exitCode == 0 && !entry.timedOut
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(8.dp))
+      .background(MaterialTheme.colorScheme.surface)
+      .border(1.dp, diagColors.cardBorder, RoundedCornerShape(8.dp))
+      .padding(10.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = "${entry.timestamp} · ${entry.durationMs} мс",
+        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Text(
+        text = if (entry.timedOut) "TIMEOUT" else "exit=${entry.exitCode}",
+        style = MaterialTheme.typography.labelSmall.copy(
+          fontFamily = JetBrainsMonoFontFamily,
+          fontWeight = FontWeight.SemiBold,
+        ),
+        color = if (exitOk) diagColors.success else diagColors.error,
+      )
+    }
+
+    Text(
+      text = "# ${entry.command}",
+      style = MaterialTheme.typography.bodySmall.copy(
+        fontFamily = JetBrainsMonoFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.5.sp,
+      ),
+      color = MaterialTheme.colorScheme.primary,
+    )
+
+    if (entry.stdout.isNotBlank()) {
+      Text(
+        text = entry.stdout,
+        style = MaterialTheme.typography.bodySmall.copy(
+          fontFamily = JetBrainsMonoFontFamily,
+          fontSize = 11.sp,
+          lineHeight = 15.sp,
+        ),
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+    }
+
+    if (entry.stderr.isNotBlank()) {
+      Text(
+        text = "stderr: ${entry.stderr}",
+        style = MaterialTheme.typography.bodySmall.copy(
+          fontFamily = JetBrainsMonoFontFamily,
+          fontSize = 11.sp,
+          lineHeight = 15.sp,
+        ),
+        color = diagColors.error,
+      )
+    }
+  }
+}

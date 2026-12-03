@@ -1,0 +1,67 @@
+package com.example
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.test.core.app.ApplicationProvider
+import com.example.ui.theme.WiFiMonitorTheme
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w412dp-h915dp-xxhdpi")
+class ExampleRobolectricTest {
+
+  @get:Rule
+  val composeTestRule = createComposeRule()
+
+  @Test
+  fun `read string from context`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val appName = context.getString(R.string.app_name)
+    assertEquals("WiFi Monitor", appName)
+  }
+
+  @Test
+  fun `main diagnostic screen renders hardware card checklist and logs`() {
+    val fakeExecutor = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
+        ShellResult(command = command, stdout = "uid=0(root)", stderr = "", exitCode = 0)
+
+      override suspend fun findTool(toolName: String): ToolLocation =
+        ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> =
+        RootShellExecutor.TARGET_TOOLS.associateWith {
+          ToolLocation(it, "/system/bin/$it", "/system/bin")
+        }
+    }
+    val vm = MonitorTesterViewModel(shellExecutor = fakeExecutor, autoLoadHardwareOnInit = false)
+
+    composeTestRule.setContent {
+      WiFiMonitorTheme(dynamicColor = false) {
+        MonitorTesterScreen(viewModel = vm)
+      }
+    }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("hardware_info_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("run_diagnostics_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("restore_managed_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("diagnostic_step_1").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("main_list").performScrollToNode(hasTestTag("tab_raw_driver"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("tab_raw_driver").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("copy_report_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("tab_raw_driver").performClick()
+    composeTestRule.waitForIdle()
+  }
+}

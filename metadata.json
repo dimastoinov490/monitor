@@ -1,0 +1,6 @@
+{
+  "name": "WiFi Monitor",
+  "description": "Root-приложение для диагностики встроенного Wi-Fi модуля и тестирования Monitor Mode на Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

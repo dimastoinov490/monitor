@@ -1,0 +1,45 @@
+<resources>
+    <string name="app_name">WiFi Monitor</string>
+    <string name="header_title">Диагностика Wi-Fi</string>
+    <string name="header_subtitle">Встроенный беспроводной адаптер · Root</string>
+    <string name="refresh_hardware_cd">Обновить сведения об оборудовании</string>
+
+    <string name="hardware_card_title">Встроенный Wi-Fi модуль</string>
+    <string name="hardware_detecting">Определение встроенного интерфейса…</string>
+    <string name="hardware_label_device">Устройство</string>
+    <string name="hardware_label_interface">Интерфейс</string>
+    <string name="hardware_label_driver">Драйвер / Чипсет</string>
+    <string name="hardware_label_kernel">Ядро Linux</string>
+    <string name="hardware_label_bands">Диапазоны</string>
+    <string name="hardware_label_modes">Режимы интерфейса</string>
+    <string name="hardware_label_current_mode">Текущий режим</string>
+    <string name="hardware_not_detected">Не определён</string>
+    <string name="hardware_internal_only_note">Только встроенный модуль смартфона (без USB OTG)</string>
+
+    <string name="action_run_diagnostics">Запустить полную диагностику</string>
+    <string name="action_running_diagnostics">Выполняется диагностика…</string>
+    <string name="action_restore_managed">Восстановить Managed Mode</string>
+    <string name="action_restoring_managed">Восстановление…</string>
+
+    <string name="checklist_section_title">Поэтапная диагностика</string>
+    <string name="step_1_title">1. Root и системные утилиты</string>
+    <string name="step_2_title">2. Драйвер, режимы и диапазоны</string>
+    <string name="step_3_title">3. Переключение в Monitor Mode</string>
+    <string name="step_4_title">4. Захват 802.11 кадров</string>
+    <string name="step_5_title">5. Тест инъекции пакетов</string>
+
+    <string name="status_pending">Ожидание</string>
+    <string name="status_running">Проверка…</string>
+    <string name="status_success">Успешно</string>
+    <string name="status_partial">Пропущено / Частично</string>
+    <string name="status_failed">Не поддерживается</string>
+
+    <string name="logs_section_title">Журнал команд и вывод драйвера</string>
+    <string name="logs_tab_commands">Лог команд</string>
+    <string name="logs_tab_raw_driver">Вывод драйвера</string>
+    <string name="logs_copy_report">Скопировать отчёт</string>
+    <string name="logs_copied_snackbar">Полный диагностический отчёт скопирован в буфер обмена</string>
+    <string name="logs_empty">Нажмите «Запустить полную диагностику», чтобы увидеть выполненные команды и ответы ядра/драйвера.</string>
+    <string name="raw_driver_empty">Сырой вывод iw dev / iw phy / ethtool появится после сканирования оборудования или запуска диагностики.</string>
+    <string name="restore_done_snackbar">Интерфейс возвращён в Managed Mode, системный Wi-Fi включён</string>
+</resources>
