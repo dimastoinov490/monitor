@@ -82,6 +82,7 @@ import com.example.R
 import com.example.ScannedWifiNetwork
 import com.example.ScannerUiState
 import com.example.StepStatus
+import com.example.ToolLocation
 import com.example.WifiEncryptionType
 import com.example.WifiHardwareInfo
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -135,10 +136,73 @@ fun CompatibilityWarningBanner(
   }
 }
 
+@Composable
+fun CrashRecoveryJournalBanner(
+  journal: String?,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  if (journal.isNullOrBlank()) return
+  val diagColors = LocalDiagnosticColors.current
+  Surface(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("crash_recovery_banner"),
+    shape = MaterialTheme.shapes.large,
+    color = diagColors.errorContainer,
+    border = BorderStroke(1.dp, diagColors.error.copy(alpha = 0.4f)),
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.WarningAmber,
+            contentDescription = stringResource(R.string.crash_journal_title),
+            tint = diagColors.error,
+            modifier = Modifier.size(20.dp),
+          )
+          Text(
+            text = stringResource(R.string.crash_journal_title),
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = diagColors.error,
+          )
+        }
+        TextButton(
+          onClick = onDismiss,
+          modifier = Modifier.testTag("dismiss_crash_journal_button"),
+        ) {
+          Text(text = stringResource(R.string.crash_journal_dismiss))
+        }
+      }
+      Text(
+        text = journal,
+        style = MaterialTheme.typography.bodySmall.copy(
+          fontFamily = JetBrainsMonoFontFamily,
+          fontSize = 11.sp,
+          lineHeight = 15.sp,
+        ),
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+    }
+  }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HardwareInfoCard(
   hardware: WifiHardwareInfo,
+  aireplayTool: ToolLocation? = null,
   modifier: Modifier = Modifier,
 ) {
   val diagColors = LocalDiagnosticColors.current
@@ -254,6 +318,17 @@ fun HardwareInfoCard(
           HardwareSpecRow(
             label = stringResource(R.string.hardware_label_con_mode),
             value = hardware.conModePath,
+            monospace = true,
+          )
+        }
+        if (aireplayTool != null) {
+          HardwareSpecRow(
+            label = stringResource(R.string.hardware_label_aireplay),
+            value = if (aireplayTool.isAvailable) {
+              "${aireplayTool.sourceLabel} (${aireplayTool.path})"
+            } else {
+              "не найден (jniLibs / assets / система)"
+            },
             monospace = true,
           )
         }

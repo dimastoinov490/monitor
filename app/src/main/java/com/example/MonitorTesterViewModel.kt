@@ -91,6 +91,7 @@ data class MonitorTesterUiState(
   val isRunningDiagnostics: Boolean = false,
   val isRestoringManagedMode: Boolean = false,
   val lastRestoredMessage: String? = null,
+  val unfinishedRecoveryJournal: String? = null,
 ) {
   val scannedNetworks: List<ScannedWifiNetwork> get() = scanner.visibleNetworks
   val isScanningNetworks: Boolean get() = scanner.isScanning
@@ -133,6 +134,7 @@ data class MonitorTesterUiState(
 class MonitorTesterViewModel(
   private val shellExecutor: ShellExecutor = RootExecutor(),
   private val binaryExtractor: BinaryExtractor = NoOpBinaryExtractor,
+  private val crashLogSink: CrashSafeLogSink = NoOpCrashLogSink,
   private val autoLoadHardwareOnInit: Boolean = true,
 ) : ViewModel() {
 
@@ -144,7 +146,8 @@ class MonitorTesterViewModel(
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
           return MonitorTesterViewModel(
             shellExecutor = RootExecutor(),
-            binaryExtractor = EmbeddedBinaryExtractor(appContext),
+            binaryExtractor = AireplayManager(appContext),
+            crashLogSink = FileCrashLogSink(appContext),
             autoLoadHardwareOnInit = true,
           ) as T
         }
@@ -153,9 +156,9 @@ class MonitorTesterViewModel(
   }
 
   private val compatibilityChecker = CompatibilityChecker(shellExecutor, binaryExtractor)
-  private val modeController = ModeController(shellExecutor)
+  private val modeController = MonitorModeController(shellExecutor, crashLogSink)
   private val monitorScanner = WifiMonitorScanner(shellExecutor)
-  private val injectionTester = InjectionTester(shellExecutor, binaryExtractor)
+  private val injectionTester = PacketInjectionTester(shellExecutor, binaryExtractor)
 
   private val _uiState = MutableStateFlow(MonitorTesterUiState())
   val uiState: StateFlow<MonitorTesterUiState> = _uiState.asStateFlow()
@@ -208,6 +211,16 @@ class MonitorTesterViewModel(
     viewModelScope.launch {
       monitorScanner.state.collect { scannerState ->
         _uiState.update { it.copy(scanner = scannerState) }
+      }
+    }
+    viewModelScope.launch {
+      val unfinished = crashLogSink.readUnfinishedJournal()
+      if (!unfinished.isNullOrBlank()) {
+        _uiState.update { it.copy(unfinishedRecoveryJournal = unfinished) }
+        logger.logNote(
+          "Обнаружен незавершённый журнал переключения перед прошлым сбоем:\n$unfinished",
+          isError = true,
+        )
       }
     }
     if (autoLoadHardwareOnInit) {
@@ -393,10 +406,15 @@ class MonitorTesterViewModel(
           StepStatus.FAILED,
           "Пропущено: интерфейс $iface не перешёл в Monitor Mode.",
         )
-        val injCheck = injectionTester.runInjectionTest(iface, false, tools, logger)
+        val injCheck = injectionTester.runInjectionTest(
+          iface = iface,
+          isMonitorMode = false,
+          iwTool = iwTool,
+          logger = logger,
+        )
         updateStep(
           DiagnosticStepId.PACKET_INJECTION,
-          if (injCheck.status == InjectionStatus.NOT_FOUND) StepStatus.PARTIAL else StepStatus.FAILED,
+          mapInjectionStatus(injCheck.status),
           injCheck.summary,
         )
         return
@@ -483,22 +501,24 @@ class MonitorTesterViewModel(
       captureDetail,
     )
 
-    // Шаг 5: Тест инъекции (aireplay-ng системный или из assets/jniLibs)
+    // Шаг 5: Тест инъекции (aireplay-ng из jniLibs / assets / системных путей)
     updateStep(DiagnosticStepId.PACKET_INJECTION, StepStatus.RUNNING, "Проверка aireplay-ng --test $iface…")
     val injResult = injectionTester.runInjectionTest(
       iface = iface,
       isMonitorMode = switchResult.isMonitorMode,
-      existingTools = tools,
+      iwTool = iwTool,
+      targetChannel = 6,
       logger = logger,
     )
-    val step5Status = when (injResult.status) {
-      InjectionStatus.WORKING -> StepStatus.SUCCESS
-      InjectionStatus.NOT_FOUND -> StepStatus.PARTIAL
-      InjectionStatus.BLOCKED_BY_DRIVER,
-      InjectionStatus.NOT_IN_MONITOR,
-      InjectionStatus.TIMEOUT_OR_ERROR -> StepStatus.FAILED
-    }
-    updateStep(DiagnosticStepId.PACKET_INJECTION, step5Status, injResult.summary)
+    updateStep(DiagnosticStepId.PACKET_INJECTION, mapInjectionStatus(injResult.status), injResult.summary)
+  }
+
+  private fun mapInjectionStatus(status: InjectionStatus): StepStatus = when (status) {
+    InjectionStatus.WORKING -> StepStatus.SUCCESS
+    InjectionStatus.BLOCKED_BY_DRIVER,
+    InjectionStatus.NOT_FOUND -> StepStatus.PARTIAL
+    InjectionStatus.NOT_IN_MONITOR,
+    InjectionStatus.TIMEOUT_OR_ERROR -> StepStatus.FAILED
   }
 
   fun toggleMonitorScan() {
@@ -621,6 +641,13 @@ class MonitorTesterViewModel(
 
   fun clearRestoredMessage() {
     _uiState.update { it.copy(lastRestoredMessage = null) }
+  }
+
+  fun dismissCrashRecoveryJournal() {
+    viewModelScope.launch {
+      crashLogSink.clearJournal()
+      _uiState.update { it.copy(unfinishedRecoveryJournal = null) }
+    }
   }
 
   fun buildClipboardReport(): String {

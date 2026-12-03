@@ -480,33 +480,39 @@ object WifiHardwareParser {
     val apCount = Regex("""Found\s+(\d+)\s+AP""").find(output)?.groupValues?.get(1)?.toIntOrNull() ?: 0
     val pctMatch = Regex("""(\d+)/(\d+)\s*:\s*(\d+)%""").find(output)
 
-    val driverBlocked = !working && (
-      output.contains("No answer", ignoreCase = true) ||
-        output.contains("0/30", ignoreCase = true) ||
-        output.contains("Operation not supported", ignoreCase = true) ||
-        output.contains("EOPNOTSUPP", ignoreCase = true) ||
-        output.contains("ARP linktype is set to 1", ignoreCase = true) ||
-        output.contains("not supported", ignoreCase = true)
-      )
+    val hasIoctl = output.contains("ioctl", ignoreCase = true)
+    val hasNotSupported = output.contains("Operation not supported", ignoreCase = true) ||
+      output.contains("EOPNOTSUPP", ignoreCase = true) ||
+      output.contains("not supported", ignoreCase = true)
+    val hasNoAnswer = output.contains("No answer", ignoreCase = true) ||
+      output.contains("0/30", ignoreCase = true)
+    val hasArpLinktype = output.contains("ARP linktype is set to 1", ignoreCase = true)
+
+    val driverBlocked = !working && (hasIoctl || hasNotSupported || hasNoAnswer || hasArpLinktype)
+
+    val blockBaseMessage =
+      "Захват работает, но инъекция пакетов заблокирована прошивкой/драйвером встроенного Wi-Fi модуля " +
+        "(для инъекции подключите внешний USB OTG адаптер)"
 
     val summary = when {
       working && pctMatch != null ->
         "Injection is working! Успешно ${pctMatch.groupValues[1]}/${pctMatch.groupValues[2]} (${pctMatch.groupValues[3]}%)"
       working ->
         "Injection is working! (обнаружено AP: $apCount)"
-      output.contains("ARP linktype is set to 1", ignoreCase = true) ->
-        "Отказ драйвера: интерфейс не в IEEE80211_RADIOTAP. Для инъекции пакетов рекомендуется внешний USB Wi-Fi адаптер (OTG)."
-      output.contains("Operation not supported", ignoreCase = true) ||
-        output.contains("EOPNOTSUPP", ignoreCase = true) ->
-        "Ограничение драйвера/прошивки встроенного чипа (Operation not supported). Для инъекции используйте внешний USB Wi-Fi адаптер через OTG."
-      output.contains("No answer", ignoreCase = true) || output.contains("0/30", ignoreCase = true) ->
-        "Инъекция не подтверждена (0/30, No answer): прошивка встроенного модуля блокирует отправку raw-кадров. Рекомендуется внешний USB Wi-Fi адаптер через OTG."
+      hasArpLinktype ->
+        "$blockBaseMessage [ARP linktype=1, не IEEE80211_RADIOTAP]"
+      hasIoctl ->
+        "$blockBaseMessage [ошибка ioctl драйвера]"
+      hasNotSupported ->
+        "$blockBaseMessage [Operation not supported]"
+      hasNoAnswer ->
+        "$blockBaseMessage [0/30, No answer]"
       output.isBlank() ->
         "aireplay-ng не вернул вывод"
       else -> {
         val lastMeaningful = output.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }
           ?: "Инъекция не подтверждена"
-        "Инъекция не подтверждена: $lastMeaningful"
+        "$blockBaseMessage [$lastMeaningful]"
       }
     }
 

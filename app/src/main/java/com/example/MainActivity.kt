@@ -49,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.ActionControlsSection
 import com.example.ui.CompatibilityWarningBanner
+import com.example.ui.CrashRecoveryJournalBanner
 import com.example.ui.DiagnosticChecklistSection
 import com.example.ui.HardwareInfoCard
 import com.example.ui.LogsAndDriverSection
@@ -174,6 +175,14 @@ fun MonitorTesterScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(bottom = 24.dp),
           ) {
+            if (!uiState.unfinishedRecoveryJournal.isNullOrBlank()) {
+              item {
+                CrashRecoveryJournalBanner(
+                  journal = uiState.unfinishedRecoveryJournal,
+                  onDismiss = { viewModel.dismissCrashRecoveryJournal() },
+                )
+              }
+            }
             item {
               CompatibilityWarningBanner(
                 level = uiState.compatibilityLevel,
@@ -182,7 +191,10 @@ fun MonitorTesterScreen(
               )
             }
             item {
-              HardwareInfoCard(hardware = uiState.hardware)
+              HardwareInfoCard(
+                hardware = uiState.hardware,
+                aireplayTool = uiState.tools["aireplay-ng"],
+              )
             }
             item {
               ActionControlsSection(
@@ -236,6 +248,14 @@ fun MonitorTesterScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
           ) {
+            if (!uiState.unfinishedRecoveryJournal.isNullOrBlank()) {
+              item {
+                CrashRecoveryJournalBanner(
+                  journal = uiState.unfinishedRecoveryJournal,
+                  onDismiss = { viewModel.dismissCrashRecoveryJournal() },
+                )
+              }
+            }
             if (uiState.compatibilityLevel != null &&
               uiState.compatibilityLevel != CompatibilityLevel.COMPATIBLE &&
               !uiState.compatibilityWarningReason.isNullOrBlank()
@@ -249,7 +269,10 @@ fun MonitorTesterScreen(
               }
             }
             item {
-              HardwareInfoCard(hardware = uiState.hardware)
+              HardwareInfoCard(
+                hardware = uiState.hardware,
+                aireplayTool = uiState.tools["aireplay-ng"],
+              )
             }
             item {
               ActionControlsSection(

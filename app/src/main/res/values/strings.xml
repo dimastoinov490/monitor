@@ -14,10 +14,13 @@
     <string name="hardware_label_modes">Режимы интерфейса</string>
     <string name="hardware_label_current_mode">Текущий режим</string>
     <string name="hardware_label_con_mode">Параметр con_mode</string>
+    <string name="hardware_label_aireplay">Утилита aireplay-ng</string>
     <string name="hardware_not_detected">Не определён</string>
     <string name="hardware_internal_only_note">Адаптивное определение встроенного модуля (без USB OTG)</string>
 
     <string name="compat_warning_title">Предупреждение о совместимости</string>
+    <string name="crash_journal_title">Прерванный каскад переключения</string>
+    <string name="crash_journal_dismiss">Скрыть</string>
 
     <string name="action_run_diagnostics">Запустить полную диагностику</string>
     <string name="action_running_diagnostics">Выполняется диагностика…</string>

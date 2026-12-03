@@ -296,16 +296,17 @@ class WifiDiagnosticUnitTest {
     }
 
     val embeddedExtractor = object : BinaryExtractor {
-      override suspend fun resolveOrExtractAireplay(shellExecutor: ShellExecutor): EmbeddedBinaryResult =
-        EmbeddedBinaryResult(
-          toolLocation = ToolLocation("aireplay-ng", "/data/app/lib/arm64/libaireplay-ng.so", "jniLibs"),
-          detailMessage = "Найден в jniLibs",
+      override suspend fun resolveAireplay(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(
+          toolLocation = ToolLocation("aireplay-ng", "/data/app/lib/arm64/libaireplay-ng.so", "jniLibs (nativeLibraryDir)"),
+          detailMessage = "Используется встроенный бинарник из nativeLibraryDir",
         )
     }
 
     val vm = MonitorTesterViewModel(
       shellExecutor = fakeShell,
       binaryExtractor = embeddedExtractor,
+      crashLogSink = NoOpCrashLogSink,
       autoLoadHardwareOnInit = false,
     )
     vm.runFullDiagnostics()
@@ -316,6 +317,8 @@ class WifiDiagnosticUnitTest {
     assertEquals(StepStatus.SUCCESS, state.steps[1].status)
     assertEquals(StepStatus.SUCCESS, state.steps[2].status)
     assertEquals(StepStatus.SUCCESS, state.steps[3].status)
+    // Пустой вывод без "Injection is working!" даёт PARTIAL для встроенного адаптера
+    assertEquals(StepStatus.PARTIAL, state.steps[4].status)
     assertEquals(19, state.hardware.ifIndex)
     assertEquals(1, state.scannedNetworks.size)
     assertEquals("Redmi_AP", state.scannedNetworks.first().ssid)
@@ -328,5 +331,189 @@ class WifiDiagnosticUnitTest {
     assertEquals("managed", vm.uiState.value.hardware.currentMode)
     assertTrue(executedCommands.any { it.contains("echo 0 >") })
     assertTrue(executedCommands.any { it.contains("svc wifi enable") })
+  }
+
+  @Test
+  fun `monitorModeController executes strict 6-step cascade and records crash journal`() = runTest {
+    val executed = mutableListOf<String>()
+    val syncedSteps = mutableListOf<String>()
+    var journalFinished = false
+
+    val fakeShell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult {
+        executed += command
+        val out = when {
+          command.contains("for d in /sys/class/net/*") ->
+            "wlan0|/sys/devices/platform/soc/icnss/net/wlan0\np2p0|/sys/devices/platform/soc/icnss/net/p2p0"
+          command.contains("pgrep") -> "DEAD"
+          command.endsWith("dev") -> "phy#0\n\tInterface wlan0\n\t\ttype managed"
+          command.contains("ifindex") -> "21"
+          else -> ""
+        }
+        return ShellResult(command, out, "", 0)
+      }
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation =
+        ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> = emptyMap()
+    }
+
+    val recordingSink = object : CrashSafeLogSink {
+      override suspend fun recordPendingStep(stepDescription: String) {
+        syncedSteps += stepDescription
+      }
+
+      override suspend fun markCascadeFinished() {
+        journalFinished = true
+      }
+
+      override suspend fun readUnfinishedJournal(): String? = null
+      override suspend fun clearJournal() = Unit
+    }
+
+    val controller = MonitorModeController(fakeShell, recordingSink)
+    val res = controller.restoreManagedMode(
+      iface = "wlan0",
+      iwTool = ToolLocation("iw", "/system/bin/iw", "/system/bin"),
+      ipTool = ToolLocation("ip", "/system/bin/ip", "/system/bin"),
+      conModePath = "/sys/module/wlan/parameters/con_mode",
+      stopActiveProcesses = {},
+    )
+
+    assertTrue(res.success)
+    assertTrue(journalFinished)
+    assertEquals(6, syncedSteps.size)
+    assertTrue(syncedSteps[0].contains("[1/6]"))
+    assertTrue(syncedSteps[3].contains("[4/6]"))
+    assertTrue(syncedSteps[5].contains("[6/6]"))
+
+    val p2pDownIdx = executed.indexOfFirst { it.contains("link set dev p2p0 down") }
+    val wlanDownIdx = executed.indexOfFirst { it.contains("link set dev wlan0 down") }
+    val conResetIdx = executed.indexOfFirst { it.contains("echo 0 >") }
+    val wlanUpIdx = executed.indexOfFirst { it.contains("link set dev wlan0 up") }
+    val svcEnableIdx = executed.indexOfFirst { it.contains("svc wifi enable") }
+
+    assertTrue(p2pDownIdx >= 0 && wlanDownIdx > p2pDownIdx)
+    assertTrue(conResetIdx > wlanDownIdx)
+    assertTrue(wlanUpIdx > conResetIdx)
+    assertTrue(svcEnableIdx > wlanUpIdx)
+  }
+
+  @Test
+  fun `packetInjectionTester classifies ioctl and 0-30 as BLOCKED_BY_DRIVER and working as WORKING`() = runTest {
+    val resolver = object : BinaryExtractor {
+      override suspend fun resolveAireplay(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(
+          toolLocation = ToolLocation("aireplay-ng", "/data/local/tmp/libaireplay-ng.so", "jniLibs (nativeLibraryDir)"),
+          detailMessage = "OK",
+        )
+    }
+
+    val ioctlShell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
+        ShellResult(command, "Trying broadcast probe requests...\nioctl(SIOCSIWMODE) failed: Operation not supported\n0/30: 0%", "", 1)
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation = ToolLocation(toolName, null, "")
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> = emptyMap()
+    }
+
+    val blockedResult = PacketInjectionTester(ioctlShell, resolver).runInjectionTest(
+      iface = "wlan0",
+      isMonitorMode = true,
+      iwTool = ToolLocation("iw", "/system/bin/iw", "/system/bin"),
+    )
+    assertEquals(InjectionStatus.BLOCKED_BY_DRIVER, blockedResult.status)
+    assertTrue(blockedResult.summary.contains("Захват работает, но инъекция пакетов заблокирована прошивкой/драйвером встроенного Wi-Fi модуля"))
+
+    val okShell = object : ShellExecutor by ioctlShell {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
+        ShellResult(command, "Trying broadcast probe requests...\nInjection is working!\nFound 3 APs\n30/30: 100%", "", 0)
+    }
+
+    val okResult = PacketInjectionTester(okShell, resolver).runInjectionTest(
+      iface = "wlan0",
+      isMonitorMode = true,
+      iwTool = ToolLocation("iw", "/system/bin/iw", "/system/bin"),
+    )
+    assertEquals(InjectionStatus.WORKING, okResult.status)
+    assertTrue(okResult.summary.contains("100%"))
+  }
+
+  @Test
+  fun `monitorModeController skips con_mode cleanly on pure cfg80211 drivers without sysfs con_mode`() = runTest {
+    val executed = mutableListOf<String>()
+    var currentType = "monitor"
+    val fakeShell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult {
+        executed += command
+        if (command.contains("set type managed")) {
+          currentType = "managed"
+        }
+        val out = when {
+          command.contains("for d in /sys/class/net/*") ->
+            "wlan0|/sys/devices/platform/soc/wlan/net/wlan0"
+          command.contains("pgrep") -> "DEAD"
+          command.endsWith("dev") -> "phy#0\n\tInterface wlan0\n\t\ttype $currentType"
+          command.contains("ifindex") -> "12"
+          else -> ""
+        }
+        return ShellResult(command, out, "", 0)
+      }
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation =
+        ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> = emptyMap()
+    }
+
+    val controller = MonitorModeController(fakeShell, NoOpCrashLogSink)
+    val res = controller.restoreManagedMode(
+      iface = "wlan0",
+      iwTool = ToolLocation("iw", "/system/bin/iw", "/system/bin"),
+      ipTool = ToolLocation("ip", "/system/bin/ip", "/system/bin"),
+      conModePath = null,
+      stopActiveProcesses = {},
+    )
+
+    assertTrue(res.success)
+    assertEquals("managed", res.currentMode)
+    assertFalse(executed.any { it.contains("echo 0 >") })
+    assertTrue(executed.any { it.contains("set type managed") })
+    assertTrue(executed.any { it.contains("link set dev wlan0 up") })
+    assertTrue(executed.any { it.contains("svc wifi enable") })
   }
 }

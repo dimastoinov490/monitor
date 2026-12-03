@@ -310,12 +310,9 @@ class CompatibilityChecker(
 
   suspend fun resolveTools(): Map<String, ToolLocation> {
     val tools = shellExecutor.findDiagnosticTools().toMutableMap()
-    val currentAireplay = tools["aireplay-ng"]
-    if (currentAireplay == null || !currentAireplay.isAvailable) {
-      val embedded = binaryExtractor.resolveOrExtractAireplay(shellExecutor)
-      if (embedded.toolLocation != null) {
-        tools["aireplay-ng"] = embedded.toolLocation
-      }
+    val aireplayResolution = binaryExtractor.resolveAireplay(shellExecutor)
+    if (aireplayResolution.toolLocation != null) {
+      tools["aireplay-ng"] = aireplayResolution.toolLocation
     }
     return tools
   }

@@ -56,9 +56,17 @@ class ExampleRobolectricTest {
           ToolLocation(it, "/system/bin/$it", "/system/bin")
         }
     }
+    val fakeCrashSink = object : CrashSafeLogSink {
+      override suspend fun recordPendingStep(stepDescription: String) = Unit
+      override suspend fun markCascadeFinished() = Unit
+      override suspend fun readUnfinishedJournal(): String? = "[2026-12-03] Каскад [4/6]: Запись 0 в con_mode"
+      override suspend fun clearJournal() = Unit
+    }
+
     val vm = MonitorTesterViewModel(
       shellExecutor = fakeExecutor,
       binaryExtractor = NoOpBinaryExtractor,
+      crashLogSink = fakeCrashSink,
       autoLoadHardwareOnInit = false,
     )
 
@@ -67,6 +75,10 @@ class ExampleRobolectricTest {
         MonitorTesterScreen(viewModel = vm)
       }
     }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("crash_recovery_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("dismiss_crash_journal_button").performClick()
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("hardware_info_card").assertIsDisplayed()

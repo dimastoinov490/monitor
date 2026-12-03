@@ -53,9 +53,31 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+}
+
+tasks.register("checkAireplayBinaries") {
+  group = "verification"
+  description = "Checks whether static aireplay-ng binaries are present in jniLibs or assets/bin."
+  val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs").asFile
+  val assetsBinDir = layout.projectDirectory.dir("src/main/assets/bin").asFile
+  doLast {
+    val abis = listOf("arm64-v8a", "armeabi-v7a")
+    val jniFound = abis.filter { jniLibsDir.resolve("$it/libaireplay-ng.so").exists() }
+    val assetsFound = abis.filter { assetsBinDir.resolve("$it/aireplay-ng").exists() }
+    println("aireplay-ng in jniLibs: ${jniFound.ifEmpty { listOf("none") }}")
+    println("aireplay-ng in assets/bin: ${assetsFound.ifEmpty { listOf("none") }}")
+    if (jniFound.isEmpty() && assetsFound.isEmpty()) {
+      println("Hint: run scripts/fetch_aireplay_ng.sh or place libaireplay-ng.so into app/src/main/jniLibs/<abi>/")
+    }
   }
 }
 
