@@ -78,13 +78,16 @@ import com.example.CommandLogEntry
 import com.example.CompatibilityLevel
 import com.example.DiagnosticStep
 import com.example.NetworkSortOrder
+import com.example.PhyChannelInfo
 import com.example.R
 import com.example.ScannedWifiNetwork
 import com.example.ScannerUiState
+import com.example.SelectedBandOption
 import com.example.StepStatus
 import com.example.ToolLocation
 import com.example.WifiEncryptionType
 import com.example.WifiHardwareInfo
+import com.example.WifiInterfaceMode
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDiagnosticColors
 
@@ -203,6 +206,14 @@ fun CrashRecoveryJournalBanner(
 fun HardwareInfoCard(
   hardware: WifiHardwareInfo,
   aireplayTool: ToolLocation? = null,
+  selectedMode: WifiInterfaceMode = WifiInterfaceMode.MONITOR,
+  activeMode: WifiInterfaceMode? = null,
+  selectedBand: SelectedBandOption = SelectedBandOption.AUTO,
+  selectedChannel: PhyChannelInfo? = null,
+  controlsEnabled: Boolean = true,
+  onSelectMode: (WifiInterfaceMode) -> Unit = {},
+  onSelectBand: (SelectedBandOption) -> Unit = {},
+  onSelectChannel: (PhyChannelInfo?) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val diagColors = LocalDiagnosticColors.current
@@ -334,48 +345,19 @@ fun HardwareInfoCard(
         }
       }
 
-      if (hardware.supportedBands.isNotEmpty() || hardware.supportedModes.isNotEmpty()) {
-        HorizontalDivider(color = diagColors.cardBorder)
-      }
+      HorizontalDivider(color = diagColors.cardBorder)
 
-      if (hardware.supportedBands.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Text(
-            text = stringResource(R.string.hardware_label_bands),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            hardware.supportedBands.forEach { band ->
-              CapabilityChip(label = band, highlighted = false)
-            }
-          }
-        }
-      }
-
-      if (hardware.supportedModes.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Text(
-            text = stringResource(R.string.hardware_label_modes),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            hardware.supportedModes.forEach { mode ->
-              CapabilityChip(
-                label = mode,
-                highlighted = mode.equals("monitor", ignoreCase = true),
-              )
-            }
-          }
-        }
-      }
+      InteractiveBandAndModeSelector(
+        hardware = hardware,
+        selectedMode = selectedMode,
+        activeMode = activeMode,
+        selectedBand = selectedBand,
+        selectedChannel = selectedChannel,
+        enabled = controlsEnabled,
+        onSelectMode = onSelectMode,
+        onSelectBand = onSelectBand,
+        onSelectChannel = onSelectChannel,
+      )
 
       Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -459,56 +441,87 @@ private fun CapabilityChip(
 
 @Composable
 fun ActionControlsSection(
+  selectedMode: WifiInterfaceMode = WifiInterfaceMode.MONITOR,
   isRunningDiagnostics: Boolean,
+  isTestingAllModes: Boolean = false,
   isRestoringManagedMode: Boolean,
   isScanningNetworks: Boolean,
   onRunDiagnostics: () -> Unit,
+  onRunAllModes: () -> Unit = {},
   onRestoreManagedMode: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val busy = isRunningDiagnostics || isRestoringManagedMode
 
-  BoxWithConstraints(
+  Column(
     modifier = modifier
       .fillMaxWidth()
       .testTag("actions_row"),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    val useRow = maxWidth >= 520.dp
-    if (useRow) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        RunDiagnosticsButton(
-          isRunning = isRunningDiagnostics,
-          enabled = !busy && !isScanningNetworks,
-          onClick = onRunDiagnostics,
-          modifier = Modifier.weight(1f),
-        )
-        RestoreManagedButton(
-          isRestoring = isRestoringManagedMode,
-          enabled = !busy,
-          onClick = onRestoreManagedMode,
-          modifier = Modifier.weight(1f),
-        )
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+      val useRow = maxWidth >= 520.dp
+      if (useRow) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          RunDiagnosticsButton(
+            selectedMode = selectedMode,
+            isRunning = isRunningDiagnostics && !isTestingAllModes,
+            enabled = !busy && !isScanningNetworks,
+            onClick = onRunDiagnostics,
+            modifier = Modifier.weight(1f),
+          )
+          RestoreManagedButton(
+            isRestoring = isRestoringManagedMode,
+            enabled = !busy,
+            onClick = onRestoreManagedMode,
+            modifier = Modifier.weight(1f),
+          )
+        }
+      } else {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          RunDiagnosticsButton(
+            selectedMode = selectedMode,
+            isRunning = isRunningDiagnostics && !isTestingAllModes,
+            enabled = !busy && !isScanningNetworks,
+            onClick = onRunDiagnostics,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          RestoreManagedButton(
+            isRestoring = isRestoringManagedMode,
+            enabled = !busy,
+            onClick = onRestoreManagedMode,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
       }
-    } else {
-      Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        RunDiagnosticsButton(
-          isRunning = isRunningDiagnostics,
-          enabled = !busy && !isScanningNetworks,
-          onClick = onRunDiagnostics,
-          modifier = Modifier.fillMaxWidth(),
+    }
+
+    FilledTonalButton(
+      onClick = onRunAllModes,
+      enabled = !busy && !isScanningNetworks,
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 48.dp)
+        .testTag("run_all_modes_button"),
+      shape = MaterialTheme.shapes.medium,
+      contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+      if (isTestingAllModes) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(18.dp),
+          strokeWidth = 2.dp,
+          color = MaterialTheme.colorScheme.primary,
         )
-        RestoreManagedButton(
-          isRestoring = isRestoringManagedMode,
-          enabled = !busy,
-          onClick = onRestoreManagedMode,
-          modifier = Modifier.fillMaxWidth(),
-        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(text = stringResource(R.string.action_running_all_modes))
+      } else {
+        Text(text = stringResource(R.string.action_run_all_modes))
       }
     }
   }
@@ -516,6 +529,7 @@ fun ActionControlsSection(
 
 @Composable
 private fun RunDiagnosticsButton(
+  selectedMode: WifiInterfaceMode,
   isRunning: Boolean,
   enabled: Boolean,
   onClick: () -> Unit,
@@ -542,7 +556,7 @@ private fun RunDiagnosticsButton(
       )
       Spacer(modifier = Modifier.width(8.dp))
       Text(
-        text = stringResource(R.string.action_running_diagnostics),
+        text = "Тест: ${selectedMode.iwName}…",
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
@@ -554,7 +568,7 @@ private fun RunDiagnosticsButton(
       )
       Spacer(modifier = Modifier.width(8.dp))
       Text(
-        text = stringResource(R.string.action_run_diagnostics),
+        text = "Запустить тест: ${selectedMode.iwName}",
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )

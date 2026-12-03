@@ -326,7 +326,7 @@ class MonitorModeController(
         }
         delay(400L)
 
-        // Шаг 3: Если интерфейс в monitor, мягко переключить тип на managed (игнорируя некритичные ошибки sysfs-драйверов) + 400 мс
+        // Шаг 3: Если интерфейс не в managed (monitor, AP, IBSS и т.д.), мягко переключить тип на managed + 400 мс
         val iwBeforeRes = if (iwTool?.isAvailable == true) {
           shellExecutor.executeRoot(iwTool.formatInvocation("dev"), timeoutMs = 3_500L)
         } else {
@@ -334,10 +334,9 @@ class MonitorModeController(
         }
         val currentReportedType = WifiHardwareParser.parseIwDev(iwBeforeRes?.stdout.orEmpty())
           .firstOrNull { it.name == iface }?.type
-        val isMonitorNow = currentReportedType.equals("monitor", ignoreCase = true) ||
-          currentReportedType.isNullOrBlank()
+        val needsManagedSwitch = !currentReportedType.equals("managed", ignoreCase = true)
 
-        if (iwTool?.isAvailable == true && isMonitorNow) {
+        if (iwTool?.isAvailable == true && needsManagedSwitch) {
           val setManagedCmd = iwTool.formatInvocation("dev $iface set type managed")
           logAndSync(
             "Каскад [3/6]: Мягкое переключение $iface в тип managed ($setManagedCmd, пауза 400 мс)",

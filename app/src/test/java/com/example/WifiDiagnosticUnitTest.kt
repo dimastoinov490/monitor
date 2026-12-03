@@ -516,4 +516,146 @@ class WifiDiagnosticUnitTest {
     assertTrue(executed.any { it.contains("link set dev wlan0 up") })
     assertTrue(executed.any { it.contains("svc wifi enable") })
   }
+
+  @Test
+  fun `parseIwPhy extracts channel flags (disabled, no IR, radar detection), HT-IBSS, and AP limits`() {
+    val phyOutput = """
+      Wiphy phy0
+          Supported interface modes:
+               * IBSS
+               * managed
+               * AP
+               * monitor
+               * P2P-client
+               * P2P-GO
+          HT-IBSS
+          valid interface combinations:
+               * #{ managed } <= 1, #{ AP, P2P-GO } <= 1, total <= 2
+          Band 1:
+              Frequencies:
+                  * 2412 MHz [1] (20.0 dBm)
+                  * 2484 MHz [14] (disabled)
+          Band 2:
+              Frequencies:
+                  * 5180 MHz [36] (20.0 dBm) (no IR)
+                  * 5260 MHz [52] (20.0 dBm) (no IR, radar detection)
+    """.trimIndent()
+
+    val caps = WifiHardwareParser.parseIwPhy(phyOutput)
+    assertTrue(caps.supportsHtIbss)
+    assertTrue(caps.supportsApMode)
+    assertTrue(caps.isModeSupportedInPhy(WifiInterfaceMode.IBSS))
+    assertTrue(caps.isModeSupportedInPhy(WifiInterfaceMode.P2P_GO))
+    assertNotNull(caps.apMaxClientsNote)
+
+    val ch1 = caps.channels.first { it.channel == 1 }
+    assertTrue(ch1.isUsableForActiveTx)
+    val ch14 = caps.channels.first { it.channel == 14 }
+    assertTrue(ch14.isDisabled)
+    val ch36 = caps.channels.first { it.channel == 36 }
+    assertTrue(ch36.isNoIr)
+    assertFalse(ch36.isRadarDetection)
+    val ch52 = caps.channels.first { it.channel == 52 }
+    assertTrue(ch52.isNoIr)
+    assertTrue(ch52.isRadarDetection)
+  }
+
+  @Test
+  fun `viewModel selects mode and band and executes full mode matrix safely returning to managed`() = runTest {
+    var currentType = "managed"
+    val executed = mutableListOf<String>()
+
+    val fakeShell = object : ShellExecutor {
+      override suspend fun findTool(toolName: String): ToolLocation = when (toolName) {
+        "aireplay-ng" -> ToolLocation(toolName, null, "не найдено")
+        else -> ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+      }
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> =
+        RootExecutor.TARGET_TOOLS.associateWith { findTool(it) }
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult {
+        executed += command
+        when {
+          command.contains("set type __ap") || command.contains("set type ap") -> currentType = "AP"
+          command.contains("set type ibss") -> currentType = "IBSS"
+          command.contains("set type monitor") -> currentType = "monitor"
+          command.contains("set type managed") -> currentType = "managed"
+        }
+        val out = when {
+          command == "id" -> "uid=0(root)"
+          command.contains("uname -r") -> "Test Device\n5.10.0-gki"
+          command.contains("/sys/class/net/*") ->
+            "IFACE|wlan0|1|/sys/devices/platform/soc/wlan|wlan|up|10|DRIVER=qcacld"
+          command.contains("con_mode") -> ""
+          command.contains("pgrep") -> "DEAD"
+          command.endsWith("dev") -> "phy#0\n\tInterface wlan0\n\t\ttype $currentType"
+          command.contains("dev wlan0 info") -> "Interface wlan0\n\ttype $currentType"
+          command.contains("dev wlan0 link") -> "Connected to aa:bb:cc:dd:ee:ff\n\tSSID: TestNet\n\tfreq: 5180"
+          command.contains("dev wlan0 scan") -> "BSS aa:bb:cc:dd:ee:ff(on wlan0)\n\tfreq: 5180\nBSS 11:22:33:44:55:66(on wlan0)\n\tfreq: 2437"
+          command.contains("link show dev wlan0") -> "10: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500 state UP"
+          command.contains("phy phy0 info") || command.endsWith("phy") -> """
+            Wiphy phy0
+                Supported interface modes:
+                     * IBSS
+                     * managed
+                     * AP
+                     * monitor
+                     * P2P-client
+                Band 1:
+                    Frequencies:
+                        * 2437 MHz [6] (20.0 dBm)
+                Band 2:
+                    Frequencies:
+                        * 5180 MHz [36] (20.0 dBm)
+          """.trimIndent()
+          command.contains("hostapd") -> "AP-ENABLED"
+          else -> ""
+        }
+        return ShellResult(command, out, "", if (command.contains("con_mode")) 1 else 0)
+      }
+    }
+
+    val vm = MonitorTesterViewModel(
+      shellExecutor = fakeShell,
+      binaryExtractor = NoOpBinaryExtractor,
+      crashLogSink = NoOpCrashLogSink,
+      autoLoadHardwareOnInit = false,
+    )
+
+    vm.selectMode(WifiInterfaceMode.AP)
+    vm.selectBand(SelectedBandOption.BAND_24)
+    assertEquals(WifiInterfaceMode.AP, vm.uiState.value.selectedMode)
+    assertEquals(SelectedBandOption.BAND_24, vm.uiState.value.selectedBand)
+
+    vm.runSelectedModeTest()
+    advanceUntilIdle()
+
+    val apResult = vm.uiState.value.modeTestResults.firstOrNull { it.mode == WifiInterfaceMode.AP }
+    assertNotNull(apResult)
+    assertEquals(ModeTestOutcome.WORKS, apResult!!.outcome)
+    assertEquals("managed", vm.uiState.value.hardware.currentMode)
+
+    vm.runAllModeTests()
+    advanceUntilIdle()
+
+    val results = vm.uiState.value.modeTestResults
+    assertEquals(6, results.size)
+    assertEquals(ModeTestOutcome.UNSUPPORTED, results.first { it.mode == WifiInterfaceMode.P2P_GO }.outcome)
+    assertEquals(ModeTestOutcome.WORKS, results.first { it.mode == WifiInterfaceMode.IBSS }.outcome)
+    assertTrue(executed.any { it.contains("ibss leave") })
+    assertTrue(executed.any { it.contains("dev __p2pcl del") })
+    assertEquals("managed", vm.uiState.value.hardware.currentMode)
+  }
 }

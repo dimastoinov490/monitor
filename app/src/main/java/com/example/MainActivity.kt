@@ -53,6 +53,7 @@ import com.example.ui.CrashRecoveryJournalBanner
 import com.example.ui.DiagnosticChecklistSection
 import com.example.ui.HardwareInfoCard
 import com.example.ui.LogsAndDriverSection
+import com.example.ui.ModeTestResultsSection
 import com.example.ui.MonitorNetworksSection
 import com.example.ui.theme.LocalDiagnosticColors
 import com.example.ui.theme.WiFiMonitorTheme
@@ -194,14 +195,25 @@ fun MonitorTesterScreen(
               HardwareInfoCard(
                 hardware = uiState.hardware,
                 aireplayTool = uiState.tools["aireplay-ng"],
+                selectedMode = uiState.selectedMode,
+                activeMode = uiState.activeInterfaceMode,
+                selectedBand = uiState.selectedBand,
+                selectedChannel = uiState.selectedChannel,
+                controlsEnabled = !uiState.isRunningDiagnostics && !uiState.isRestoringManagedMode,
+                onSelectMode = { viewModel.selectMode(it) },
+                onSelectBand = { viewModel.selectBand(it) },
+                onSelectChannel = { viewModel.selectChannel(it) },
               )
             }
             item {
               ActionControlsSection(
+                selectedMode = uiState.selectedMode,
                 isRunningDiagnostics = uiState.isRunningDiagnostics,
+                isTestingAllModes = uiState.isTestingAllModes,
                 isRestoringManagedMode = uiState.isRestoringManagedMode,
                 isScanningNetworks = uiState.isScanningNetworks,
-                onRunDiagnostics = { viewModel.runFullDiagnostics() },
+                onRunDiagnostics = { viewModel.runSelectedModeTest() },
+                onRunAllModes = { viewModel.runAllModeTests() },
                 onRestoreManagedMode = { viewModel.restoreManagedMode() },
               )
             }
@@ -231,6 +243,12 @@ fun MonitorTesterScreen(
                 commandLogs = uiState.commandLogs,
                 rawDriverOutput = uiState.rawDriverOutput,
                 onCopyReport = onCopyReport,
+              )
+            }
+            item {
+              ModeTestResultsSection(
+                results = uiState.modeTestResults,
+                onClear = { viewModel.clearModeResults() },
               )
             }
           }
@@ -272,14 +290,25 @@ fun MonitorTesterScreen(
               HardwareInfoCard(
                 hardware = uiState.hardware,
                 aireplayTool = uiState.tools["aireplay-ng"],
+                selectedMode = uiState.selectedMode,
+                activeMode = uiState.activeInterfaceMode,
+                selectedBand = uiState.selectedBand,
+                selectedChannel = uiState.selectedChannel,
+                controlsEnabled = !uiState.isRunningDiagnostics && !uiState.isRestoringManagedMode,
+                onSelectMode = { viewModel.selectMode(it) },
+                onSelectBand = { viewModel.selectBand(it) },
+                onSelectChannel = { viewModel.selectChannel(it) },
               )
             }
             item {
               ActionControlsSection(
+                selectedMode = uiState.selectedMode,
                 isRunningDiagnostics = uiState.isRunningDiagnostics,
+                isTestingAllModes = uiState.isTestingAllModes,
                 isRestoringManagedMode = uiState.isRestoringManagedMode,
                 isScanningNetworks = uiState.isScanningNetworks,
-                onRunDiagnostics = { viewModel.runFullDiagnostics() },
+                onRunDiagnostics = { viewModel.runSelectedModeTest() },
+                onRunAllModes = { viewModel.runAllModeTests() },
                 onRestoreManagedMode = { viewModel.restoreManagedMode() },
               )
             }
@@ -302,6 +331,12 @@ fun MonitorTesterScreen(
                 commandLogs = uiState.commandLogs,
                 rawDriverOutput = uiState.rawDriverOutput,
                 onCopyReport = onCopyReport,
+              )
+            }
+            item {
+              ModeTestResultsSection(
+                results = uiState.modeTestResults,
+                onClear = { viewModel.clearModeResults() },
               )
             }
           }

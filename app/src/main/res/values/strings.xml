@@ -58,5 +58,12 @@
     <string name="scanner_filter_all">Все</string>
     <string name="scanner_filter_24">2.4 GHz</string>
     <string name="scanner_filter_5">5 GHz</string>
-    <string name="scanner_empty">Запустите сканирование в Monitor Mode или полную диагностику, чтобы увидеть BSSID, SSID, канал, RSSI и тип шифрования.</string>
+    <string name="scanner_empty">Запустите сканирование в Monitor Mode или тест monitor, чтобы увидеть BSSID, SSID, канал, RSSI и тип шифрования.</string>
+
+    <string name="action_run_all_modes">Проверить все режимы</string>
+    <string name="action_running_all_modes">Проверка матрицы режимов…</string>
+    <string name="results_section_title">Результаты проверки режимов</string>
+    <string name="results_clear">Очистить</string>
+    <string name="results_empty">Выберите режим и диапазон выше и нажмите кнопку запуска — итоги появятся здесь.</string>
+    <string name="hardware_label_channels">Каналы iw phy</string>
 </resources>

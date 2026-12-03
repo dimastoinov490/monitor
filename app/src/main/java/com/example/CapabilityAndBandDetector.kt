@@ -22,11 +22,12 @@ data class CompatibilityReport(
 }
 
 /**
- * Адаптивный модуль проверки совместимости ядра, драйвера, прошивки и утилит.
- * Не зашивает жёсткие пути конкретной прошивки: динамически определяет интерфейс,
- * phy#, параметры sysfs (включая con_mode при его наличии) и возможности iw phy.
+ * Детектор адаптера, возможностей ядра, режимов и частотных диапазонов (CapabilityAndBandDetector).
+ * Динамически определяет встроенный Wi-Fi интерфейс (wlan0, wlan1 и др., исключая USB OTG),
+ * phy, поддерживаемые режимы и каналы (включая флаги disabled, no IR, radar detection),
+ * а также sysfs-параметры управления драйвером (например, con_mode).
  */
-class CompatibilityChecker(
+class CapabilityAndBandDetector(
   private val shellExecutor: ShellExecutor,
   private val binaryExtractor: BinaryExtractor,
 ) {
@@ -90,7 +91,6 @@ class CompatibilityChecker(
     val sysfsRes = shellExecutor.executeRoot(sysfsScript, timeoutMs = 5_000L)
     logger?.logAfter(sysfsRes)
 
-    var ifindexValue: Int? = null
     val sysfsEntries = sysfsRes.stdout.lineSequence()
       .filter { it.startsWith("IFACE|") }
       .mapNotNull { line ->
@@ -125,10 +125,9 @@ class CompatibilityChecker(
     )
     val selectedPair = sysfsEntries.firstOrNull { it.first.name == selectedIface }
     val selectedSysfs = selectedPair?.first
-    ifindexValue = selectedPair?.second
+    val ifindexValue = selectedPair?.second
     val selectedIw = iwInterfaces.firstOrNull { it.name == selectedIface }
 
-    // Адаптивный поиск sysfs-параметра управления режимом (например, con_mode) без привязки к одной прошивке
     val conModePath = discoverConModePath(selectedIface, logger)
 
     val ethtoolTool = tools["ethtool"]
@@ -151,7 +150,7 @@ class CompatibilityChecker(
       } else {
         iwTool.formatInvocation("phy")
       }
-      logger?.logBefore("Анализ возможностей адаптера через $cmd")
+      logger?.logBefore("Анализ режимов, частот и ограничений через $cmd")
       shellExecutor.executeRoot(cmd, timeoutMs = 5_000L).also { logger?.logAfter(it) }
     } else {
       null
@@ -222,6 +221,11 @@ class CompatibilityChecker(
       supportedModes = phyCaps?.supportedModes.orEmpty(),
       supportedChannels24Ghz = phyCaps?.supportedChannels24Ghz.orEmpty(),
       supportedChannels5Ghz = phyCaps?.supportedChannels5Ghz.orEmpty(),
+      phyChannels = phyCaps?.channels.orEmpty(),
+      supportsHtIbss = phyCaps?.supportsHtIbss ?: false,
+      supportsVhtIbss = phyCaps?.supportsVhtIbss ?: false,
+      apMaxClientsNote = phyCaps?.apMaxClientsNote,
+      interfaceCombinations = phyCaps?.interfaceCombinations.orEmpty(),
       conModePath = conModePath,
       hasQcConMode = conModePath != null,
       rootGranted = true,
@@ -304,7 +308,7 @@ class CompatibilityChecker(
     return Triple(
       CompatibilityLevel.INCOMPATIBLE,
       "Ядро/драйвер не поддерживает Monitor Mode",
-      "Драйвер ${driverName ?: "неизвестный"} ($kernelVersion) на интерфейсе $selectedIface не поддерживает режим monitor (iw phy: $modesText) и не экспортирует con_mode. Необходимо кастомное ядро/модуль или внешний USB OTG адаптер.",
+      "Драйвер ${driverName ?: "неизвестный"} ($kernelVersion) на интерфейсе $selectedIface не поддерживает режим monitor (iw phy: $modesText) и не экспортирует con_mode. Для прочих режимов выберите доступный чип выше.",
     )
   }
 
@@ -317,3 +321,5 @@ class CompatibilityChecker(
     return tools
   }
 }
+
+typealias CompatibilityChecker = CapabilityAndBandDetector

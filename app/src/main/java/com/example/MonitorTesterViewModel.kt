@@ -59,12 +59,29 @@ data class WifiHardwareInfo(
   val supportedModes: List<String> = emptyList(),
   val supportedChannels24Ghz: List<Int> = emptyList(),
   val supportedChannels5Ghz: List<Int> = emptyList(),
+  val phyChannels: List<PhyChannelInfo> = emptyList(),
+  val supportsHtIbss: Boolean = false,
+  val supportsVhtIbss: Boolean = false,
+  val apMaxClientsNote: String? = null,
+  val interfaceCombinations: List<String> = emptyList(),
   val conModePath: String? = null,
   val hasQcConMode: Boolean = false,
   val rootGranted: Boolean? = null,
   val isDetecting: Boolean = false,
   val detectionError: String? = null,
-)
+) {
+  fun isModeSupportedInPhy(mode: WifiInterfaceMode): Boolean =
+    supportedModes.any { it.equals(mode.iwName, ignoreCase = true) }
+
+  fun isModeAvailable(mode: WifiInterfaceMode): Boolean =
+    isModeSupportedInPhy(mode) || (mode == WifiInterfaceMode.MONITOR && hasQcConMode)
+
+  fun channelsForBand(band: SelectedBandOption): List<PhyChannelInfo> = when (band) {
+    SelectedBandOption.AUTO -> phyChannels
+    SelectedBandOption.BAND_24 -> phyChannels.filter { it.band == "2.4 GHz" }
+    SelectedBandOption.BAND_5 -> phyChannels.filter { it.band == "5 GHz" }
+  }
+}
 
 data class CommandLogEntry(
   val id: Long,
@@ -84,15 +101,23 @@ data class MonitorTesterUiState(
   val compatibilityLevel: CompatibilityLevel? = null,
   val compatibilityWarningTitle: String? = null,
   val compatibilityWarningReason: String? = null,
+  val selectedMode: WifiInterfaceMode = WifiInterfaceMode.MONITOR,
+  val selectedBand: SelectedBandOption = SelectedBandOption.AUTO,
+  val selectedChannel: PhyChannelInfo? = null,
+  val modeTestResults: List<ModeTestResult> = emptyList(),
   val steps: List<DiagnosticStep> = defaultSteps(),
   val scanner: ScannerUiState = ScannerUiState(),
   val commandLogs: List<CommandLogEntry> = emptyList(),
   val rawDriverOutput: String = "",
   val isRunningDiagnostics: Boolean = false,
+  val isTestingAllModes: Boolean = false,
   val isRestoringManagedMode: Boolean = false,
   val lastRestoredMessage: String? = null,
   val unfinishedRecoveryJournal: String? = null,
 ) {
+  val activeInterfaceMode: WifiInterfaceMode?
+    get() = WifiInterfaceMode.fromIwType(hardware.currentMode)
+
   val scannedNetworks: List<ScannedWifiNetwork> get() = scanner.visibleNetworks
   val isScanningNetworks: Boolean get() = scanner.isScanning
   val activeScanChannel: Int? get() = scanner.activeChannel
@@ -155,10 +180,18 @@ class MonitorTesterViewModel(
     }
   }
 
-  private val compatibilityChecker = CompatibilityChecker(shellExecutor, binaryExtractor)
+  private val capabilityDetector = CapabilityAndBandDetector(shellExecutor, binaryExtractor)
   private val modeController = MonitorModeController(shellExecutor, crashLogSink)
   private val monitorScanner = WifiMonitorScanner(shellExecutor)
   private val injectionTester = PacketInjectionTester(shellExecutor, binaryExtractor)
+  private val safeManagedRestorer = SafeManagedRestorer(shellExecutor, modeController)
+  private val modeTestEngine = ModeTestEngine(
+    shellExecutor = shellExecutor,
+    modeController = modeController,
+    safeManagedRestorer = safeManagedRestorer,
+    monitorScanner = monitorScanner,
+    packetInjectionTester = injectionTester,
+  )
 
   private val _uiState = MutableStateFlow(MonitorTesterUiState())
   val uiState: StateFlow<MonitorTesterUiState> = _uiState.asStateFlow()
@@ -235,14 +268,193 @@ class MonitorTesterViewModel(
     }
   }
 
+  fun selectMode(mode: WifiInterfaceMode) {
+    _uiState.update { it.copy(selectedMode = mode) }
+  }
+
+  fun selectBand(band: SelectedBandOption) {
+    _uiState.update { state ->
+      val keepChannel = state.selectedChannel?.takeIf { ch ->
+        when (band) {
+          SelectedBandOption.AUTO -> true
+          SelectedBandOption.BAND_24 -> ch.band == "2.4 GHz"
+          SelectedBandOption.BAND_5 -> ch.band == "5 GHz"
+        }
+      }
+      state.copy(selectedBand = band, selectedChannel = keepChannel)
+    }
+    val filter = when (band) {
+      SelectedBandOption.AUTO -> BandFilter.ALL
+      SelectedBandOption.BAND_24 -> BandFilter.BAND_24
+      SelectedBandOption.BAND_5 -> BandFilter.BAND_5
+    }
+    monitorScanner.setBandFilter(filter)
+  }
+
+  fun selectChannel(channel: PhyChannelInfo?) {
+    _uiState.update { state ->
+      val next = if (channel != null && state.selectedChannel?.frequencyMhz == channel.frequencyMhz) {
+        null
+      } else {
+        channel
+      }
+      state.copy(selectedChannel = next)
+    }
+  }
+
+  fun clearModeResults() {
+    _uiState.update { it.copy(modeTestResults = emptyList()) }
+  }
+
   fun refreshHardwareInfo() {
     if (modeController.isSwitchInProgress || _uiState.value.isRunningDiagnostics) return
     viewModelScope.launch {
       _uiState.update {
         it.copy(hardware = it.hardware.copy(isDetecting = true, detectionError = null))
       }
-      val report = compatibilityChecker.inspect(logger = null)
+      val report = capabilityDetector.inspect(logger = null)
       applyCompatibilityReport(report)
+    }
+  }
+
+  fun runSelectedModeTest() {
+    if (_uiState.value.selectedMode == WifiInterfaceMode.MONITOR) {
+      runFullDiagnostics()
+      return
+    }
+    if (modeController.isSwitchInProgress || _uiState.value.isRunningDiagnostics) return
+    diagnosticJob?.cancel()
+    diagnosticJob = viewModelScope.launch {
+      val snapshot = _uiState.value
+      val targetMode = snapshot.selectedMode
+      _uiState.update {
+        it.copy(
+          isRunningDiagnostics = true,
+          isTestingAllModes = false,
+          lastRestoredMessage = null,
+          commandLogs = emptyList(),
+        )
+      }
+      try {
+        val completed = withTimeoutOrNull(45_000L) {
+          val report = capabilityDetector.inspect(logger = logger)
+          applyCompatibilityReport(report)
+          if (report.hardware.rootGranted != true) {
+            upsertModeResult(
+              ModeTestResult(
+                mode = targetMode,
+                bandLabel = snapshot.selectedBand.label,
+                channelLabel = snapshot.selectedChannel?.let { "CH ${it.channel}" },
+                outcome = ModeTestOutcome.ERROR,
+                summary = "Требуется root (uid=0)",
+                details = report.warningReason ?: "Root-доступ не предоставлен.",
+                timestamp = timeFormatter.format(Date()),
+              ),
+            )
+            return@withTimeoutOrNull true
+          }
+
+          val result = modeTestEngine.testMode(
+            mode = targetMode,
+            hardware = report.hardware,
+            tools = report.tools,
+            selectedBand = snapshot.selectedBand,
+            selectedChannel = snapshot.selectedChannel,
+            logger = logger,
+          )
+          applyModeTestResult(result)
+          true
+        }
+        if (completed == null) {
+          logger.logNote("Таймаут проверки режима ${targetMode.iwName} (45 сек)", isError = true)
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        logger.logNote("Ошибка проверки режима: ${e.message ?: e::class.java.simpleName}", isError = true)
+      } finally {
+        _uiState.update { it.copy(isRunningDiagnostics = false) }
+      }
+    }
+  }
+
+  fun runAllModeTests() {
+    if (modeController.isSwitchInProgress || _uiState.value.isRunningDiagnostics) return
+    diagnosticJob?.cancel()
+    diagnosticJob = viewModelScope.launch {
+      val snapshot = _uiState.value
+      _uiState.update {
+        it.copy(
+          isRunningDiagnostics = true,
+          isTestingAllModes = true,
+          lastRestoredMessage = null,
+          commandLogs = emptyList(),
+          modeTestResults = emptyList(),
+        )
+      }
+      try {
+        val completed = withTimeoutOrNull(95_000L) {
+          val report = capabilityDetector.inspect(logger = logger)
+          applyCompatibilityReport(report)
+          if (report.hardware.rootGranted != true) {
+            logger.logNote("Проверка матрицы прервана: нет root (uid=0)", isError = true)
+            return@withTimeoutOrNull true
+          }
+
+          val order = listOf(
+            WifiInterfaceMode.MANAGED,
+            WifiInterfaceMode.MONITOR,
+            WifiInterfaceMode.AP,
+            WifiInterfaceMode.P2P_CLIENT,
+            WifiInterfaceMode.P2P_GO,
+            WifiInterfaceMode.IBSS,
+          )
+          for (mode in order) {
+            val res = modeTestEngine.testMode(
+              mode = mode,
+              hardware = _uiState.value.hardware,
+              tools = report.tools,
+              selectedBand = snapshot.selectedBand,
+              selectedChannel = snapshot.selectedChannel,
+              logger = logger,
+            )
+            applyModeTestResult(res)
+          }
+
+          // После прогона всей матрицы всегда возвращаем телефон в безопасный Managed Mode
+          val hwNow = _uiState.value.hardware
+          val iface = hwNow.interfaceName
+          if (!iface.isNullOrBlank()) {
+            val restored = safeManagedRestorer.restoreManaged(
+              iface = iface,
+              iwTool = report.tools["iw"],
+              ipTool = report.tools["ip"],
+              conModePath = hwNow.conModePath,
+              stopActiveProcesses = { monitorScanner.stop(logger) },
+              logger = logger,
+            )
+            _uiState.update { st ->
+              st.copy(
+                hardware = st.hardware.copy(
+                  currentMode = restored.currentMode,
+                  ifIndex = restored.currentIfIndex ?: st.hardware.ifIndex,
+                ),
+                lastRestoredMessage = "Матрица из ${order.size} режимов проверена. Интерфейс в ${restored.currentMode}.",
+              )
+            }
+          }
+          true
+        }
+        if (completed == null) {
+          logger.logNote("Таймаут проверки матрицы режимов (95 сек)", isError = true)
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        logger.logNote("Ошибка проверки матрицы: ${e.message ?: e::class.java.simpleName}", isError = true)
+      } finally {
+        _uiState.update { it.copy(isRunningDiagnostics = false, isTestingAllModes = false) }
+      }
     }
   }
 
@@ -253,6 +465,8 @@ class MonitorTesterViewModel(
       _uiState.update {
         it.copy(
           isRunningDiagnostics = true,
+          isTestingAllModes = false,
+          selectedMode = WifiInterfaceMode.MONITOR,
           lastRestoredMessage = null,
           steps = MonitorTesterUiState.defaultSteps(),
           commandLogs = emptyList(),
@@ -278,19 +492,30 @@ class MonitorTesterViewModel(
   }
 
   private suspend fun executeDiagnosticPipeline() {
+    val selectedBand = _uiState.value.selectedBand
+    val explicitChannel = _uiState.value.selectedChannel
+
     // Шаг 1 & 2: Проверка root, утилит и совместимости ядра/драйвера/iw phy
     updateStep(DiagnosticStepId.ROOT_AND_TOOLS, StepStatus.RUNNING, "Проверка root (uid=0) и поиск утилит…")
-    val report = compatibilityChecker.inspect(logger = logger)
+    val report = capabilityDetector.inspect(logger = logger)
     applyCompatibilityReport(report)
 
     val hw = report.hardware
     if (hw.rootGranted != true) {
-      updateStep(
-        DiagnosticStepId.ROOT_AND_TOOLS,
-        StepStatus.FAILED,
-        report.warningReason ?: "Root-доступ (uid=0) не получен.",
-      )
+      val msg = report.warningReason ?: "Root-доступ (uid=0) не получен."
+      updateStep(DiagnosticStepId.ROOT_AND_TOOLS, StepStatus.FAILED, msg)
       markRemainingFailed(DiagnosticStepId.ROOT_AND_TOOLS, "Пропущено: отсутствует root-доступ (uid=0)")
+      upsertModeResult(
+        ModeTestResult(
+          mode = WifiInterfaceMode.MONITOR,
+          bandLabel = selectedBand.label,
+          channelLabel = explicitChannel?.let { "CH ${it.channel}" },
+          outcome = ModeTestOutcome.ERROR,
+          summary = "Требуется root (uid=0)",
+          details = msg,
+          timestamp = timeFormatter.format(Date()),
+        ),
+      )
       return
     }
 
@@ -332,14 +557,22 @@ class MonitorTesterViewModel(
 
     val iface = hw.interfaceName
     if (iface.isNullOrBlank() || report.level == CompatibilityLevel.INCOMPATIBLE) {
-      updateStep(
-        DiagnosticStepId.DRIVER_CAPABILITIES,
-        StepStatus.FAILED,
-        report.warningReason ?: "Ядро/драйвер не поддерживают Monitor Mode.",
-      )
+      val reason = report.warningReason ?: "Ядро/драйвер не поддерживают Monitor Mode."
+      updateStep(DiagnosticStepId.DRIVER_CAPABILITIES, StepStatus.FAILED, reason)
       markRemainingFailed(
         DiagnosticStepId.DRIVER_CAPABILITIES,
         "Пропущено: ${report.warningTitle ?: "несовместимое ядро или драйвер"}",
+      )
+      upsertModeResult(
+        ModeTestResult(
+          mode = WifiInterfaceMode.MONITOR,
+          bandLabel = selectedBand.label,
+          channelLabel = explicitChannel?.let { "CH ${it.channel}" },
+          outcome = ModeTestOutcome.UNSUPPORTED,
+          summary = report.warningTitle ?: "Monitor Mode не поддерживается",
+          details = reason,
+          timestamp = timeFormatter.format(Date()),
+        ),
       )
       return
     }
@@ -382,16 +615,8 @@ class MonitorTesterViewModel(
     }
 
     when {
-      switchResult.success -> updateStep(
-        DiagnosticStepId.MONITOR_SWITCH,
-        StepStatus.SUCCESS,
-        switchResult.reason,
-      )
-      switchResult.isMonitorMode -> updateStep(
-        DiagnosticStepId.MONITOR_SWITCH,
-        StepStatus.PARTIAL,
-        switchResult.reason,
-      )
+      switchResult.success -> updateStep(DiagnosticStepId.MONITOR_SWITCH, StepStatus.SUCCESS, switchResult.reason)
+      switchResult.isMonitorMode -> updateStep(DiagnosticStepId.MONITOR_SWITCH, StepStatus.PARTIAL, switchResult.reason)
       else -> {
         updateStep(DiagnosticStepId.MONITOR_SWITCH, StepStatus.FAILED, switchResult.reason)
         _uiState.update {
@@ -417,29 +642,60 @@ class MonitorTesterViewModel(
           mapInjectionStatus(injCheck.status),
           injCheck.summary,
         )
+        safeManagedRestorer.restoreManaged(
+          iface = iface,
+          iwTool = iwTool,
+          ipTool = ipTool,
+          conModePath = report.conModePath,
+          stopActiveProcesses = { monitorScanner.stop(logger) },
+          logger = logger,
+        )
+        upsertModeResult(
+          ModeTestResult(
+            mode = WifiInterfaceMode.MONITOR,
+            bandLabel = selectedBand.label,
+            channelLabel = explicitChannel?.let { "CH ${it.channel}" },
+            outcome = ModeTestOutcome.ERROR,
+            summary = "Отказ перехода в Monitor Mode",
+            details = switchResult.reason,
+            timestamp = timeFormatter.format(Date()),
+          ),
+        )
         return
       }
     }
 
+    // Определяем целевой канал на основе выбранного диапазона и канала iw phy
+    val targetChannel = explicitChannel?.takeIf { !it.isDisabled }?.channel
+      ?: when (selectedBand) {
+        SelectedBandOption.BAND_5 -> hw.supportedChannels5Ghz.firstOrNull() ?: 36
+        SelectedBandOption.BAND_24,
+        SelectedBandOption.AUTO -> hw.supportedChannels24Ghz.firstOrNull { it == 6 }
+          ?: hw.supportedChannels24Ghz.firstOrNull()
+          ?: 6
+      }
+
     // Шаг 4: Живой захват 802.11 кадров (+ учёт operstate=down при активном флаге UP)
-    updateStep(DiagnosticStepId.LIVE_CAPTURE, StepStatus.RUNNING, "Захват 802.11 кадров на $iface…")
+    updateStep(DiagnosticStepId.LIVE_CAPTURE, StepStatus.RUNNING, "Захват 802.11 кадров на $iface (CH $targetChannel)…")
     if (iwTool?.isAvailable == true) {
-      val chRes = shellExecutor.executeRoot(iwTool.formatInvocation("dev $iface set channel 6"), timeoutMs = 2_000L)
+      val chRes = shellExecutor.executeRoot(iwTool.formatInvocation("dev $iface set channel $targetChannel"), timeoutMs = 2_000L)
       logger.logAfter(chRes)
     }
 
     var captureSuccess = false
     var capturePartial = false
     var captureDetail = ""
+    var totalCapturedFrames = 0
 
     if (tcpdumpTool?.isAvailable == true) {
       val tcpCmd = "timeout 4 ${tcpdumpTool.formatInvocation("-l -n -e -v -i $iface -c 8")}"
-      logger.logBefore("Запуск тестового захвата tcpdump на $iface (до 4 сек / 8 кадров)")
+      logger.logBefore("Запуск тестового захвата tcpdump на $iface (CH $targetChannel, до 4 сек / 8 кадров)")
       val tcpRes = shellExecutor.executeRoot(tcpCmd, timeoutMs = 6_500L)
       logger.logAfter(tcpRes)
 
       val parsedTcp = WifiHardwareParser.parseTcpdumpCapture(tcpRes.stdout, tcpRes.stderr)
-      monitorScanner.ingestBatchOutput(tcpRes.stdout, fallbackChannel = 6)
+      totalCapturedFrames = parsedTcp.capturedFrames
+      monitorScanner.ingestBatchOutput(tcpRes.stdout, fallbackChannel = targetChannel)
 
       if (parsedTcp.capturedFrames > 0) {
         captureSuccess = true
@@ -448,7 +704,7 @@ class MonitorTesterViewModel(
         } else {
           ""
         }
-        captureDetail = "${parsedTcp.summaryLine} на $iface$operHint. Найдено сетей: ${monitorScanner.state.value.allNetworks.size}."
+        captureDetail = "${parsedTcp.summaryLine} на $iface (CH $targetChannel)$operHint. Найдено сетей: ${monitorScanner.state.value.allNetworks.size}."
       } else {
         captureDetail = parsedTcp.summaryLine
       }
@@ -456,7 +712,11 @@ class MonitorTesterViewModel(
 
     if (!captureSuccess) {
       val beforeRx = readRxPackets(iface)
-      val hopChannels = if (hw.supportedBands.contains("5 GHz")) listOf(1, 6, 11, 36) else listOf(1, 6, 11)
+      val hopChannels = when (selectedBand) {
+        SelectedBandOption.BAND_5 -> hw.supportedChannels5Ghz.take(4).ifEmpty { listOf(36, 40, 44, 48) }
+        SelectedBandOption.BAND_24 -> listOf(1, 6, 11)
+        SelectedBandOption.AUTO -> if (hw.supportedBands.contains("5 GHz")) listOf(1, 6, 11, 36) else listOf(1, 6, 11)
+      }
       var hopOkCount = 0
       for (ch in hopChannels) {
         if (iwTool?.isAvailable == true) {
@@ -471,6 +731,7 @@ class MonitorTesterViewModel(
       when {
         delta != null && delta > 0 -> {
           captureSuccess = true
+          totalCapturedFrames = delta.toInt()
           captureDetail = buildString {
             if (captureDetail.isNotBlank()) append("$captureDetail; ")
             append("прирост rx_packets на $iface (каналы ${hopChannels.joinToString("/")}): +$delta.")
@@ -507,10 +768,43 @@ class MonitorTesterViewModel(
       iface = iface,
       isMonitorMode = switchResult.isMonitorMode,
       iwTool = iwTool,
-      targetChannel = 6,
+      targetChannel = targetChannel,
       logger = logger,
     )
     updateStep(DiagnosticStepId.PACKET_INJECTION, mapInjectionStatus(injResult.status), injResult.summary)
+
+    val monitorOutcome = when {
+      captureSuccess -> ModeTestOutcome.WORKS
+      switchResult.isMonitorMode -> ModeTestOutcome.PARTIAL
+      else -> ModeTestOutcome.ERROR
+    }
+    upsertModeResult(
+      ModeTestResult(
+        mode = WifiInterfaceMode.MONITOR,
+        bandLabel = selectedBand.label,
+        channelLabel = "CH $targetChannel",
+        outcome = monitorOutcome,
+        summary = buildString {
+          append(captureDetail)
+          append(" · Инъекция: ")
+          append(
+            when (injResult.status) {
+              InjectionStatus.WORKING -> "работает"
+              InjectionStatus.BLOCKED_BY_DRIVER -> "заблокирована чипом (нужен USB OTG)"
+              InjectionStatus.NOT_FOUND -> "aireplay-ng отсутствует"
+              else -> "ошибка/таймаут"
+            },
+          )
+        },
+        details = "ifindex=${switchResult.currentIfIndex ?: "—"}. ${injResult.summary}",
+        timestamp = timeFormatter.format(Date()),
+        updatedMode = switchResult.reportedType,
+        updatedIfIndex = switchResult.currentIfIndex,
+        injectionSummary = injResult.summary,
+        injectionStatus = injResult.status,
+        capturedFramesCount = totalCapturedFrames,
+      ),
+    )
   }
 
   private fun mapInjectionStatus(status: InjectionStatus): StepStatus = when (status) {
@@ -533,12 +827,12 @@ class MonitorTesterViewModel(
     if (modeController.isSwitchInProgress || _uiState.value.isRunningDiagnostics) return
     viewModelScope.launch {
       val report = if (_uiState.value.hardware.interfaceName.isNullOrBlank()) {
-        compatibilityChecker.inspect(logger).also(::applyCompatibilityReport)
+        capabilityDetector.inspect(logger).also(::applyCompatibilityReport)
       } else {
         null
       }
       val hw = report?.hardware ?: _uiState.value.hardware
-      val tools = report?.tools ?: _uiState.value.tools.ifEmpty { compatibilityChecker.resolveTools() }
+      val tools = report?.tools ?: _uiState.value.tools.ifEmpty { capabilityDetector.resolveTools() }
       val iface = hw.interfaceName
       val tcpdumpTool = tools["tcpdump"]
 
@@ -582,6 +876,12 @@ class MonitorTesterViewModel(
         }
       }
 
+      _uiState.value.selectedChannel?.let { ch ->
+        if (!ch.isDisabled) {
+          monitorScanner.toggleLockCurrentOrChannel(ch.channel, viewModelScope)
+        }
+      }
+
       monitorScanner.start(
         scope = viewModelScope,
         iface = iface,
@@ -613,10 +913,10 @@ class MonitorTesterViewModel(
     viewModelScope.launch {
       _uiState.update { it.copy(isRestoringManagedMode = true, lastRestoredMessage = null) }
       try {
-        val tools = _uiState.value.tools.ifEmpty { compatibilityChecker.resolveTools() }
+        val tools = _uiState.value.tools.ifEmpty { capabilityDetector.resolveTools() }
         val hw = _uiState.value.hardware
         val iface = hw.interfaceName ?: "wlan0"
-        val res = modeController.restoreManagedMode(
+        val res = safeManagedRestorer.restoreManaged(
           iface = iface,
           iwTool = tools["iw"],
           ipTool = tools["ip"],
@@ -659,12 +959,22 @@ class MonitorTesterViewModel(
       appendLine("Ядро Linux: ${hw.kernelVersion}")
       appendLine("Интерфейс: ${hw.interfaceName ?: "не определён"} (ifindex=${hw.ifIndex ?: "—"}, ${hw.phyName ?: "—"})")
       appendLine("Текущий режим: ${hw.currentMode ?: "—"}")
+      appendLine("Выбранный режим/диапазон: ${state.selectedMode.iwName} / ${state.selectedBand.label}${state.selectedChannel?.let { " / CH ${it.channel}" }.orEmpty()}")
       appendLine("Драйвер / Чипсет: ${hw.driverName ?: "—"} / ${hw.chipsetInfo ?: "—"}")
       appendLine("sysfs con_mode: ${hw.conModePath ?: "не обнаружен"}")
       appendLine("Диапазоны: ${hw.supportedBands.joinToString(", ").ifBlank { "—" }}")
       appendLine("Режимы: ${hw.supportedModes.joinToString(", ").ifBlank { "—" }}")
       if (!state.compatibilityWarningReason.isNullOrBlank()) {
         appendLine("Совместимость [${state.compatibilityLevel}]: ${state.compatibilityWarningReason}")
+      }
+      if (state.modeTestResults.isNotEmpty()) {
+        appendLine()
+        appendLine("--- Итоги проверки режимов (${state.modeTestResults.size}) ---")
+        for (res in state.modeTestResults) {
+          val chNote = res.channelLabel?.let { " · $it" }.orEmpty()
+          appendLine("[${res.outcome.label}] ${res.mode.iwName} (${res.bandLabel}$chNote): ${res.summary}")
+          if (res.details.isNotBlank()) appendLine("  ${res.details}")
+        }
       }
       appendLine()
       appendLine("--- Этапы диагностики ---")
@@ -708,6 +1018,29 @@ class MonitorTesterViewModel(
         rawDriverOutput = report.rawDriverOutput.ifBlank { state.rawDriverOutput },
       )
     }
+  }
+
+  private fun applyModeTestResult(result: ModeTestResult) {
+    _uiState.update { state ->
+      state.copy(
+        hardware = state.hardware.copy(
+          currentMode = result.updatedMode ?: state.hardware.currentMode,
+          ifIndex = result.updatedIfIndex ?: state.hardware.ifIndex,
+        ),
+        modeTestResults = upsertResultList(state.modeTestResults, result),
+      )
+    }
+  }
+
+  private fun upsertModeResult(result: ModeTestResult) {
+    _uiState.update { state ->
+      state.copy(modeTestResults = upsertResultList(state.modeTestResults, result))
+    }
+  }
+
+  private fun upsertResultList(existing: List<ModeTestResult>, incoming: ModeTestResult): List<ModeTestResult> {
+    val filtered = existing.filterNot { it.mode == incoming.mode }
+    return filtered + incoming
   }
 
   private suspend fun readRxPackets(iface: String): Long? {

@@ -17,18 +17,89 @@ data class IwDevInterface(
   val channelInfo: String?,
 )
 
+enum class WifiInterfaceMode(
+  val iwName: String,
+  val displayLabel: String,
+  val shortDescription: String,
+) {
+  MANAGED("managed", "managed", "Клиент (обычный Wi-Fi)"),
+  MONITOR("monitor", "monitor", "Мониторинг и захват 802.11"),
+  AP("AP", "AP", "Точка доступа (SoftAP)"),
+  P2P_CLIENT("P2P-client", "P2P-client", "Wi-Fi Direct Клиент"),
+  P2P_GO("P2P-GO", "P2P-GO", "Wi-Fi Direct Владелец группы"),
+  IBSS("IBSS", "IBSS", "Ad-Hoc сеть"),
+  ;
+
+  companion object {
+    fun fromIwType(rawType: String?): WifiInterfaceMode? {
+      if (rawType.isNullOrBlank()) return null
+      val norm = rawType.trim().lowercase()
+      return when {
+        norm == "managed" -> MANAGED
+        norm.startsWith("monitor") -> MONITOR
+        norm == "ap" || norm == "__ap" || norm == "ap/vlan" -> AP
+        norm == "p2p-client" || norm == "p2p_client" || norm == "__p2pcl" -> P2P_CLIENT
+        norm == "p2p-go" || norm == "p2p_go" || norm == "__p2pgo" -> P2P_GO
+        norm == "ibss" || norm == "ad-hoc" -> IBSS
+        else -> null
+      }
+    }
+  }
+}
+
+enum class SelectedBandOption(val label: String) {
+  AUTO("Все каналы / Авто"),
+  BAND_24("2.4 GHz"),
+  BAND_5("5 GHz"),
+}
+
+data class PhyChannelInfo(
+  val channel: Int,
+  val frequencyMhz: Int,
+  val band: String,
+  val maxPowerDbm: Double? = null,
+  val isDisabled: Boolean = false,
+  val isNoIr: Boolean = false,
+  val isRadarDetection: Boolean = false,
+) {
+  val isUsableForActiveTx: Boolean get() = !isDisabled && !isNoIr && !isRadarDetection
+
+  fun flagSummary(): String = buildList {
+    if (isDisabled) add("disabled")
+    if (isNoIr) add("no IR")
+    if (isRadarDetection) add("radar detection")
+  }.joinToString(" · ")
+}
+
 data class IwPhyCapabilities(
   val phyName: String,
   val supportedModes: List<String>,
   val supportedBands: List<String>,
   val supportedChannels24Ghz: List<Int> = emptyList(),
   val supportedChannels5Ghz: List<Int> = emptyList(),
+  val channels: List<PhyChannelInfo> = emptyList(),
+  val supportsHtIbss: Boolean = false,
+  val supportsVhtIbss: Boolean = false,
+  val apMaxClientsNote: String? = null,
+  val interfaceCombinations: List<String> = emptyList(),
 ) {
   val supportsMonitorMode: Boolean
     get() = supportedModes.any { it.equals("monitor", ignoreCase = true) }
 
   val supportsApMode: Boolean
     get() = supportedModes.any { it.equals("AP", ignoreCase = true) }
+
+  fun isModeSupportedInPhy(mode: WifiInterfaceMode): Boolean =
+    supportedModes.any { it.equals(mode.iwName, ignoreCase = true) }
+
+  fun isModeAvailable(mode: WifiInterfaceMode, hasConMode: Boolean): Boolean =
+    isModeSupportedInPhy(mode) || (mode == WifiInterfaceMode.MONITOR && hasConMode)
+
+  fun channelsForBand(band: SelectedBandOption): List<PhyChannelInfo> = when (band) {
+    SelectedBandOption.AUTO -> channels
+    SelectedBandOption.BAND_24 -> channels.filter { it.band == "2.4 GHz" }
+    SelectedBandOption.BAND_5 -> channels.filter { it.band == "5 GHz" }
+  }
 }
 
 data class EthtoolInfo(
@@ -208,18 +279,44 @@ object WifiHardwareParser {
     val bands = linkedSetOf<String>()
     val channels24 = linkedSetOf<Int>()
     val channels5 = linkedSetOf<Int>()
+    val channelInfos = mutableListOf<PhyChannelInfo>()
+    val combos = mutableListOf<String>()
+
+    var supportsHtIbss = false
+    var supportsVhtIbss = false
+    var apMaxClientsNote: String? = null
 
     var inModesBlock = false
     var modesIndent = -1
+    var inCombosBlock = false
+    var combosIndent = -1
 
     for (rawLine in lines) {
       val trimmed = rawLine.trim()
       if (trimmed.isEmpty()) continue
       val indent = rawLine.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it }
 
+      val upper = trimmed.uppercase()
+      if (upper.contains("HT-IBSS") || upper.contains("HT IBSS")) supportsHtIbss = true
+      if (upper.contains("VHT-IBSS") || upper.contains("VHT IBSS")) supportsVhtIbss = true
+      if (trimmed.contains("max # scan SSIDs", ignoreCase = true) ||
+        trimmed.contains("max # AP", ignoreCase = true) ||
+        trimmed.contains("max total", ignoreCase = true)
+      ) {
+        if (apMaxClientsNote == null) apMaxClientsNote = trimmed
+      }
+
       if (trimmed.startsWith("Supported interface modes:")) {
         inModesBlock = true
         modesIndent = indent
+        inCombosBlock = false
+        continue
+      }
+
+      if (trimmed.startsWith("valid interface combinations:")) {
+        inCombosBlock = true
+        combosIndent = indent
+        inModesBlock = false
         continue
       }
 
@@ -233,21 +330,59 @@ object WifiHardwareParser {
         }
       }
 
+      if (inCombosBlock) {
+        if (trimmed.startsWith("* ") || trimmed.startsWith("#")) {
+          combos.add(trimmed)
+          if (trimmed.contains("AP", ignoreCase = true) && apMaxClientsNote == null) {
+            apMaxClientsNote = trimmed
+          }
+          continue
+        } else if (indent <= combosIndent) {
+          inCombosBlock = false
+        }
+      }
+
       val freqMatch = Regex("""\*\s+(\d+(?:\.\d+)?)\s+MHz(?:\s+\[(\d+)\])?""").find(trimmed)
       if (freqMatch != null) {
-        val mhz = freqMatch.groupValues[1].toDoubleOrNull() ?: continue
+        val mhzDouble = freqMatch.groupValues[1].toDoubleOrNull() ?: continue
+        val mhz = mhzDouble.toInt()
         val disabled = trimmed.contains("(disabled)", ignoreCase = true)
-        val chNum = freqMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: frequencyToChannel(mhz.toInt())
-        when {
-          mhz in 2400.0..2499.0 -> {
+        val noIr = trimmed.contains("no IR", ignoreCase = true) ||
+          trimmed.contains("no-IR", ignoreCase = true) ||
+          trimmed.contains("passive scan", ignoreCase = true)
+        val radar = trimmed.contains("radar detection", ignoreCase = true) ||
+          trimmed.contains("(DFS)", ignoreCase = true)
+        val powerDbm = Regex("""\((-?\d+(?:\.\d+)?)\s*dBm\)""").find(trimmed)?.groupValues?.get(1)?.toDoubleOrNull()
+        val chNum = freqMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: frequencyToChannel(mhz)
+
+        val bandLabel = when {
+          mhzDouble in 2400.0..2499.0 -> {
             bands.add("2.4 GHz")
             if (!disabled && chNum != null) channels24.add(chNum)
+            "2.4 GHz"
           }
-          mhz in 4900.0..5899.0 -> {
+          mhzDouble in 4900.0..5899.0 -> {
             bands.add("5 GHz")
             if (!disabled && chNum != null) channels5.add(chNum)
+            "5 GHz"
           }
-          mhz >= 5925.0 -> bands.add("6 GHz")
+          mhzDouble >= 5925.0 -> {
+            bands.add("6 GHz")
+            "6 GHz"
+          }
+          else -> "—"
+        }
+
+        if (chNum != null) {
+          channelInfos += PhyChannelInfo(
+            channel = chNum,
+            frequencyMhz = mhz,
+            band = bandLabel,
+            maxPowerDbm = powerDbm,
+            isDisabled = disabled,
+            isNoIr = noIr,
+            isRadarDetection = radar,
+          )
         }
       }
     }
@@ -258,6 +393,11 @@ object WifiHardwareParser {
       supportedBands = bands.toList(),
       supportedChannels24Ghz = channels24.toList(),
       supportedChannels5Ghz = channels5.toList(),
+      channels = channelInfos.distinctBy { it.frequencyMhz },
+      supportsHtIbss = supportsHtIbss,
+      supportsVhtIbss = supportsVhtIbss,
+      apMaxClientsNote = apMaxClientsNote,
+      interfaceCombinations = combos,
     )
   }
 
@@ -522,5 +662,38 @@ object WifiHardwareParser {
       summary = summary,
       driverOrFirmwareBlocked = driverBlocked,
     )
+  }
+
+  fun parseIwScanBssCount(output: String, bandFilter: SelectedBandOption): Int {
+    if (output.isBlank()) return 0
+    val bssBlocks = output.split(Regex("""(?m)^BSS\s+""")).drop(1)
+    if (bssBlocks.isEmpty()) {
+      return Regex("""(?m)^BSS\s+[0-9a-fA-F:]{17}""").findAll(output).count()
+    }
+    return bssBlocks.count { block ->
+      if (bandFilter == SelectedBandOption.AUTO) return@count true
+      val freq = Regex("""freq:\s*(\d+)""").find(block)?.groupValues?.get(1)?.toIntOrNull()
+        ?: return@count true
+      when (bandFilter) {
+        SelectedBandOption.BAND_24 -> freq in 2400..2499
+        SelectedBandOption.BAND_5 -> freq in 4900..5899
+        SelectedBandOption.AUTO -> true
+      }
+    }
+  }
+
+  fun parseIwLinkSummary(output: String): String {
+    val trimmed = output.trim()
+    if (trimmed.isBlank()) return "статус link недоступен"
+    if (trimmed.contains("Not connected", ignoreCase = true)) return "не подключено к AP"
+    val ssid = Regex("""SSID:\s*(.+)""").find(trimmed)?.groupValues?.get(1)?.trim()
+    val freq = Regex("""freq:\s*(\d+)""").find(trimmed)?.groupValues?.get(1)?.trim()
+    val sig = Regex("""signal:\s*(-\d+\s*dBm)""").find(trimmed)?.groupValues?.get(1)?.trim()
+    return buildString {
+      append("подключено")
+      if (!ssid.isNullOrBlank()) append(" к «$ssid»")
+      if (!freq.isNullOrBlank()) append(" · $freq MHz")
+      if (!sig.isNullOrBlank()) append(" · $sig")
+    }
   }
 }

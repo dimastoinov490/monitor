@@ -82,7 +82,12 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("hardware_info_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("band_chip_24").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithTag("mode_chip_ap").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
     composeTestRule.onNodeWithTag("run_diagnostics_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("run_all_modes_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("restore_managed_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("diagnostic_step_1").assertIsDisplayed()
 
@@ -92,8 +97,9 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("filter_band_24").assertIsDisplayed().performClick()
     composeTestRule.onNodeWithTag("lock_channel_button").assertIsDisplayed()
 
-    composeTestRule.onNodeWithTag("main_list").performScrollToNode(hasTestTag("tab_raw_driver"))
+    composeTestRule.onNodeWithTag("main_list").performScrollToNode(hasTestTag("mode_results_panel"))
     composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("mode_results_panel").assertIsDisplayed()
     composeTestRule.onNodeWithTag("tab_raw_driver").assertIsDisplayed()
     composeTestRule.onNodeWithTag("copy_report_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("tab_raw_driver").performClick()
