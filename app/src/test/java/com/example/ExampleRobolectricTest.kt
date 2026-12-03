@@ -28,11 +28,11 @@ class ExampleRobolectricTest {
   fun `read string from context`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
-    assertEquals("WiFi Monitor", appName)
+    assertEquals("Monitor Mode", appName)
   }
 
   @Test
-  fun `main diagnostic screen renders hardware card checklist scanner and logs`() {
+  fun `main diagnostic screen renders hardware card checklist scanner filters and logs`() {
     val fakeExecutor = object : ShellExecutor {
       override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
         ShellResult(command = command, stdout = "uid=0(root)", stderr = "", exitCode = 0)
@@ -52,7 +52,7 @@ class ExampleRobolectricTest {
         ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
 
       override suspend fun findDiagnosticTools(): Map<String, ToolLocation> =
-        RootShellExecutor.TARGET_TOOLS.associateWith {
+        RootExecutor.TARGET_TOOLS.associateWith {
           ToolLocation(it, "/system/bin/$it", "/system/bin")
         }
     }
@@ -74,9 +74,11 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("restore_managed_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("diagnostic_step_1").assertIsDisplayed()
 
-    composeTestRule.onNodeWithTag("main_list").performScrollToNode(hasTestTag("toggle_scan_button"))
+    composeTestRule.onNodeWithTag("main_list").performScrollToNode(hasTestTag("filter_band_24"))
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("toggle_scan_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("filter_band_24").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithTag("lock_channel_button").assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("main_list").performScrollToNode(hasTestTag("tab_raw_driver"))
     composeTestRule.waitForIdle()

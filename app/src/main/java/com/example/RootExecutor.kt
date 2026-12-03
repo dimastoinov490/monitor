@@ -72,7 +72,17 @@ interface ShellExecutor {
   }
 }
 
-class RootShellExecutor(
+interface DiagnosticLogger {
+  fun logBefore(actionDescription: String)
+  fun logAfter(result: ShellResult, summaryNote: String? = null)
+  fun logNote(message: String, isError: Boolean = false)
+}
+
+/**
+ * Исполнитель root-команд (uid=0) через ProcessBuilder("su") на Dispatchers.IO.
+ * Поддерживает одиночные команды с жёстким таймаутом и потоковый захват stdout/stderr (для tcpdump).
+ */
+class RootExecutor(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ShellExecutor {
 
@@ -185,10 +195,6 @@ class RootShellExecutor(
       }
     }
 
-  /**
-   * Запускает длительный root-процесс (например, tcpdump -l -n -e -v) и отдаёт stdout/stderr построчно.
-   * Через `exec` заменяет шелл целевым бинарником (при необходимости выводит PID), что упрощает остановку.
-   */
   override fun startStreamingRoot(
     scope: CoroutineScope,
     command: String,
@@ -211,7 +217,6 @@ class RootShellExecutor(
         val stdin = DataOutputStream(process.outputStream)
         val envPrefix =
           "export PATH=/system/bin:/system/xbin:/vendor/bin:/sbin:/data/data/com.termux/files/usr/bin:\$PATH\n"
-        // Печатаем PID шелла перед exec, чтобы при остановке гарантированно отправить SIGINT процессу.
         stdin.writeBytes(envPrefix)
         stdin.writeBytes("echo \"__WM_PID__:\$\$\"\n")
         stdin.writeBytes("exec $command\n")
@@ -265,8 +270,8 @@ class RootShellExecutor(
       override suspend fun stop() {
         activeFlag.set(false)
         remotePid?.let { pid ->
-          // Мягко отправляем SIGINT, затем SIGKILL если не завершился
-          executeRoot("kill -INT $pid 2>/dev/null || true", timeoutMs = 2_000L)
+          executeRoot("kill -INT $pid 2>/dev/null || true", timeoutMs = 1_500L)
+          executeRoot("kill -TERM $pid 2>/dev/null || true", timeoutMs = 1_500L)
         }
         processRef?.let {
           if (it.isAlive) {
@@ -369,3 +374,5 @@ class RootShellExecutor(
     }
   }
 }
+
+typealias RootShellExecutor = RootExecutor

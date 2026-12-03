@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "WiFi Monitor"
+rootProject.name = "Monitor Mode"
 
 include(":app")

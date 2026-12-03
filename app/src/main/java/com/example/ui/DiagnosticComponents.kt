@@ -28,7 +28,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Sensors
@@ -41,6 +45,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,15 +73,67 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BandFilter
 import com.example.CommandLogEntry
+import com.example.CompatibilityLevel
 import com.example.DiagnosticStep
+import com.example.NetworkSortOrder
 import com.example.R
 import com.example.ScannedWifiNetwork
+import com.example.ScannerUiState
 import com.example.StepStatus
 import com.example.WifiEncryptionType
 import com.example.WifiHardwareInfo
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDiagnosticColors
+
+@Composable
+fun CompatibilityWarningBanner(
+  level: CompatibilityLevel?,
+  title: String?,
+  reason: String?,
+  modifier: Modifier = Modifier,
+) {
+  if (level == null || level == CompatibilityLevel.COMPATIBLE || reason.isNullOrBlank()) return
+  val diagColors = LocalDiagnosticColors.current
+  val isHardIncompatible = level == CompatibilityLevel.INCOMPATIBLE
+  val accent = if (isHardIncompatible) diagColors.error else diagColors.warning
+  val container = if (isHardIncompatible) diagColors.errorContainer else diagColors.warningContainer
+
+  Surface(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("compatibility_warning_banner"),
+    shape = MaterialTheme.shapes.large,
+    color = container,
+    border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+  ) {
+    Row(
+      modifier = Modifier.padding(14.dp),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      verticalAlignment = Alignment.Top,
+    ) {
+      Icon(
+        imageVector = if (isHardIncompatible) Icons.Rounded.ErrorOutline else Icons.Rounded.WarningAmber,
+        contentDescription = stringResource(R.string.compat_warning_title),
+        tint = accent,
+        modifier = Modifier.size(22.dp),
+      )
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = title ?: stringResource(R.string.compat_warning_title),
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = accent,
+        )
+        Text(
+          text = reason,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+    }
+  }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -140,50 +198,25 @@ fun HardwareInfoCard(
         Spacer(modifier = Modifier.width(8.dp))
 
         when {
-          hardware.isDetecting -> {
-            StatusPill(
-              text = "Сканирование…",
-              color = MaterialTheme.colorScheme.primary,
-              background = MaterialTheme.colorScheme.primaryContainer,
-            )
-          }
-          hardware.rootGranted == true -> {
-            StatusPill(
-              text = "Root OK",
-              color = diagColors.success,
-              background = diagColors.successContainer,
-            )
-          }
-          hardware.rootGranted == false -> {
-            StatusPill(
-              text = "Нет Root",
-              color = diagColors.error,
-              background = diagColors.errorContainer,
-            )
-          }
-          else -> {
-            StatusPill(
-              text = "Ожидание",
-              color = diagColors.pending,
-              background = diagColors.pendingContainer,
-            )
-          }
-        }
-      }
-
-      if (!hardware.detectionError.isNullOrBlank()) {
-        Surface(
-          shape = MaterialTheme.shapes.small,
-          color = diagColors.warningContainer,
-          border = BorderStroke(1.dp, diagColors.warning.copy(alpha = 0.25f)),
-        ) {
-          Text(
-            text = hardware.detectionError,
-            style = MaterialTheme.typography.bodySmall,
-            color = diagColors.warning,
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp),
+          hardware.isDetecting -> StatusPill(
+            text = "Сканирование…",
+            color = MaterialTheme.colorScheme.primary,
+            background = MaterialTheme.colorScheme.primaryContainer,
+          )
+          hardware.rootGranted == true -> StatusPill(
+            text = "Root OK",
+            color = diagColors.success,
+            background = diagColors.successContainer,
+          )
+          hardware.rootGranted == false -> StatusPill(
+            text = "Нет Root",
+            color = diagColors.error,
+            background = diagColors.errorContainer,
+          )
+          else -> StatusPill(
+            text = "Ожидание",
+            color = diagColors.pending,
+            background = diagColors.pendingContainer,
           )
         }
       }
@@ -196,6 +229,7 @@ fun HardwareInfoCard(
           value = buildString {
             append(hardware.interfaceName ?: stringResource(R.string.hardware_not_detected))
             if (!hardware.phyName.isNullOrBlank()) append(" (${hardware.phyName})")
+            if (hardware.ifIndex != null) append(" · ifindex=${hardware.ifIndex}")
           },
           monospace = true,
         )
@@ -216,6 +250,13 @@ fun HardwareInfoCard(
           value = hardware.kernelVersion,
           monospace = true,
         )
+        if (!hardware.conModePath.isNullOrBlank()) {
+          HardwareSpecRow(
+            label = stringResource(R.string.hardware_label_con_mode),
+            value = hardware.conModePath,
+            monospace = true,
+          )
+        }
       }
 
       if (hardware.supportedBands.isNotEmpty() || hardware.supportedModes.isNotEmpty()) {
@@ -234,10 +275,7 @@ fun HardwareInfoCard(
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             hardware.supportedBands.forEach { band ->
-              CapabilityChip(
-                label = band,
-                highlighted = false,
-              )
+              CapabilityChip(label = band, highlighted = false)
             }
           }
         }
@@ -299,7 +337,7 @@ private fun HardwareSpecRow(
       text = label,
       style = MaterialTheme.typography.bodySmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
-      modifier = Modifier.weight(0.42f),
+      modifier = Modifier.weight(0.40f),
     )
     Text(
       text = value,
@@ -312,7 +350,7 @@ private fun HardwareSpecRow(
         MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
       },
       color = MaterialTheme.colorScheme.onSurface,
-      modifier = Modifier.weight(0.58f),
+      modifier = Modifier.weight(0.60f),
     )
   }
 }
@@ -648,16 +686,16 @@ private fun DiagnosticStepCard(step: DiagnosticStep) {
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MonitorNetworksSection(
-  networks: List<ScannedWifiNetwork>,
-  isScanning: Boolean,
-  activeChannel: Int?,
-  activeBand: String?,
-  capturedFramesCount: Int,
-  scanStatusMessage: String?,
+  scanner: ScannerUiState,
   canToggleScan: Boolean,
   onToggleScan: () -> Unit,
+  onBandFilterChange: (BandFilter) -> Unit,
+  onSortOrderChange: (NetworkSortOrder) -> Unit,
+  onToggleHoppingPause: () -> Unit,
+  onToggleChannelLock: (Int?) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val diagColors = LocalDiagnosticColors.current
@@ -698,9 +736,12 @@ fun MonitorNetworksSection(
               maxLines = 2,
               overflow = TextOverflow.Ellipsis,
             )
-            if (isScanning && activeChannel != null) {
+            if (scanner.isScanning && scanner.activeChannel != null) {
+              val lockNote = if (scanner.lockedChannel != null) " [зафиксирован]"
+              else if (scanner.isHoppingPaused) " [пауза]"
+              else ""
               Text(
-                text = "Канал $activeChannel (${activeBand ?: "—"}) · кадров: $capturedFramesCount",
+                text = "CH ${scanner.activeChannel} (${scanner.activeBand ?: "—"})$lockNote · кадров: ${scanner.capturedFramesCount}",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                 color = MaterialTheme.colorScheme.primary,
               )
@@ -711,22 +752,22 @@ fun MonitorNetworksSection(
         Spacer(modifier = Modifier.width(8.dp))
 
         StatusPill(
-          text = "${networks.size}",
-          color = if (networks.isNotEmpty()) diagColors.success else diagColors.pending,
-          background = if (networks.isNotEmpty()) diagColors.successContainer else diagColors.pendingContainer,
+          text = "${scanner.visibleNetworks.size}/${scanner.allNetworks.size}",
+          color = if (scanner.visibleNetworks.isNotEmpty()) diagColors.success else diagColors.pending,
+          background = if (scanner.visibleNetworks.isNotEmpty()) diagColors.successContainer else diagColors.pendingContainer,
         )
       }
 
       FilledTonalButton(
         onClick = onToggleScan,
-        enabled = canToggleScan || isScanning,
+        enabled = canToggleScan || scanner.isScanning,
         modifier = Modifier
           .fillMaxWidth()
           .heightIn(min = 48.dp)
           .testTag("toggle_scan_button"),
         shape = MaterialTheme.shapes.medium,
       ) {
-        if (isScanning) {
+        if (scanner.isScanning) {
           Icon(
             imageVector = Icons.Rounded.Stop,
             contentDescription = null,
@@ -745,15 +786,113 @@ fun MonitorNetworksSection(
         }
       }
 
-      if (!scanStatusMessage.isNullOrBlank()) {
+      // Фильтр диапазонов (Все / 2.4 GHz / 5 GHz) + управление переключением каналов (Пауза / Фиксация)
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        FilterChip(
+          selected = scanner.bandFilter == BandFilter.ALL,
+          onClick = { onBandFilterChange(BandFilter.ALL) },
+          label = { Text(stringResource(R.string.scanner_filter_all)) },
+          modifier = Modifier.testTag("filter_band_all"),
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          ),
+        )
+        FilterChip(
+          selected = scanner.bandFilter == BandFilter.BAND_24,
+          onClick = { onBandFilterChange(BandFilter.BAND_24) },
+          label = { Text(stringResource(R.string.scanner_filter_24)) },
+          modifier = Modifier.testTag("filter_band_24"),
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          ),
+        )
+        FilterChip(
+          selected = scanner.bandFilter == BandFilter.BAND_5,
+          onClick = { onBandFilterChange(BandFilter.BAND_5) },
+          label = { Text(stringResource(R.string.scanner_filter_5)) },
+          modifier = Modifier.testTag("filter_band_5"),
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          ),
+        )
+        FilterChip(
+          selected = scanner.isHoppingPaused,
+          onClick = onToggleHoppingPause,
+          leadingIcon = {
+            Icon(
+              imageVector = if (scanner.isHoppingPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          label = {
+            Text(
+              if (scanner.isHoppingPaused) stringResource(R.string.scanner_resume_hop)
+              else stringResource(R.string.scanner_pause_hop),
+            )
+          },
+          modifier = Modifier.testTag("toggle_hop_pause_button"),
+        )
+        FilterChip(
+          selected = scanner.lockedChannel != null,
+          onClick = { onToggleChannelLock(scanner.activeChannel) },
+          leadingIcon = {
+            Icon(
+              imageVector = if (scanner.lockedChannel != null) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          label = {
+            Text(
+              if (scanner.lockedChannel != null) "CH ${scanner.lockedChannel}"
+              else stringResource(R.string.scanner_lock_channel),
+            )
+          },
+          modifier = Modifier.testTag("lock_channel_button"),
+        )
+      }
+
+      // Сортировка списка сетей
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
         Text(
-          text = scanStatusMessage,
+          text = "Сортировка:",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        listOf(
+          NetworkSortOrder.RSSI_DESC to "Сигнал",
+          NetworkSortOrder.CHANNEL_ASC to "Канал",
+          NetworkSortOrder.SSID_ASC to "SSID",
+        ).forEach { (order, title) ->
+          FilterChip(
+            selected = scanner.sortOrder == order,
+            onClick = { onSortOrderChange(order) },
+            label = { Text(title, style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("sort_${order.name.lowercase()}"),
+          )
+        }
+      }
+
+      if (!scanner.statusMessage.isNullOrBlank()) {
+        Text(
+          text = scanner.statusMessage,
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
 
-      if (networks.isEmpty()) {
+      if (scanner.visibleNetworks.isEmpty()) {
         Surface(
           shape = MaterialTheme.shapes.small,
           color = diagColors.mutedSurface,
@@ -769,11 +908,13 @@ fun MonitorNetworksSection(
           )
         }
       } else {
-        Column(
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          networks.forEach { net ->
-            ScannedNetworkRow(network = net)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          scanner.visibleNetworks.forEach { net ->
+            ScannedNetworkRow(
+              network = net,
+              isChannelLocked = scanner.lockedChannel != null && scanner.lockedChannel == net.channel,
+              onLockChannel = { ch -> onToggleChannelLock(ch) },
+            )
           }
         }
       }
@@ -782,7 +923,11 @@ fun MonitorNetworksSection(
 }
 
 @Composable
-private fun ScannedNetworkRow(network: ScannedWifiNetwork) {
+private fun ScannedNetworkRow(
+  network: ScannedWifiNetwork,
+  isChannelLocked: Boolean,
+  onLockChannel: (Int?) -> Unit,
+) {
   val diagColors = LocalDiagnosticColors.current
   val rssi = network.rssiDbm
   val rssiColor = when {
@@ -812,9 +957,13 @@ private fun ScannedNetworkRow(network: ScannedWifiNetwork) {
   }
 
   Surface(
+    onClick = { if (network.channel != null) onLockChannel(network.channel) },
     shape = MaterialTheme.shapes.small,
-    color = diagColors.mutedSurface,
-    border = BorderStroke(1.dp, diagColors.cardBorder),
+    color = if (isChannelLocked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else diagColors.mutedSurface,
+    border = BorderStroke(
+      1.dp,
+      if (isChannelLocked) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else diagColors.cardBorder,
+    ),
   ) {
     Column(
       modifier = Modifier
@@ -859,6 +1008,7 @@ private fun ScannedNetworkRow(network: ScannedWifiNetwork) {
             append(network.bssid)
             network.channel?.let { append(" · CH $it") }
             if (network.band != "—") append(" (${network.band})")
+            append(" · ×${network.frameCount}")
           },
           style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
           color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1068,11 +1218,15 @@ fun LogsAndDriverSection(
 private fun CommandLogBlock(entry: CommandLogEntry) {
   val diagColors = LocalDiagnosticColors.current
   if (entry.isPreExecutionNote) {
+    val isErr = entry.exitCode != 0
     Surface(
       modifier = Modifier.fillMaxWidth(),
       shape = RoundedCornerShape(8.dp),
-      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-      border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+      color = if (isErr) diagColors.errorContainer else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+      border = BorderStroke(
+        1.dp,
+        if (isErr) diagColors.error.copy(alpha = 0.35f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+      ),
     ) {
       Text(
         text = "[${entry.timestamp}] ${entry.command}",
@@ -1080,7 +1234,7 @@ private fun CommandLogBlock(entry: CommandLogEntry) {
           fontWeight = FontWeight.Medium,
           fontSize = 11.5.sp,
         ),
-        color = MaterialTheme.colorScheme.onPrimaryContainer,
+        color = if (isErr) diagColors.error else MaterialTheme.colorScheme.onPrimaryContainer,
         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
       )
     }

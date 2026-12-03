@@ -1,37 +1,40 @@
 <resources>
-    <string name="app_name">WiFi Monitor</string>
-    <string name="header_title">Диагностика Wi-Fi</string>
-    <string name="header_subtitle">Встроенный беспроводной адаптер · Root</string>
+    <string name="app_name">Monitor Mode</string>
+    <string name="header_title">Monitor Mode</string>
+    <string name="header_subtitle">Диагностика встроенного Wi-Fi · Root</string>
     <string name="refresh_hardware_cd">Обновить сведения об оборудовании</string>
 
-    <string name="hardware_card_title">Встроенный Wi-Fi модуль</string>
+    <string name="hardware_card_title">Адаптер и совместимость</string>
     <string name="hardware_detecting">Определение встроенного интерфейса…</string>
     <string name="hardware_label_device">Устройство</string>
-    <string name="hardware_label_interface">Интерфейс</string>
+    <string name="hardware_label_interface">Интерфейс / ifindex</string>
     <string name="hardware_label_driver">Драйвер / Чипсет</string>
     <string name="hardware_label_kernel">Ядро Linux</string>
     <string name="hardware_label_bands">Диапазоны</string>
     <string name="hardware_label_modes">Режимы интерфейса</string>
     <string name="hardware_label_current_mode">Текущий режим</string>
+    <string name="hardware_label_con_mode">Параметр con_mode</string>
     <string name="hardware_not_detected">Не определён</string>
-    <string name="hardware_internal_only_note">Только встроенный модуль смартфона (без USB OTG)</string>
+    <string name="hardware_internal_only_note">Адаптивное определение встроенного модуля (без USB OTG)</string>
+
+    <string name="compat_warning_title">Предупреждение о совместимости</string>
 
     <string name="action_run_diagnostics">Запустить полную диагностику</string>
     <string name="action_running_diagnostics">Выполняется диагностика…</string>
-    <string name="action_restore_managed">Восстановить Managed Mode</string>
-    <string name="action_restoring_managed">Восстановление…</string>
+    <string name="action_restore_managed">Вернуть Managed Mode</string>
+    <string name="action_restoring_managed">Каскадный возврат…</string>
 
     <string name="checklist_section_title">Поэтапная диагностика</string>
     <string name="step_1_title">1. Root и системные утилиты</string>
-    <string name="step_2_title">2. Драйвер, режимы и диапазоны</string>
+    <string name="step_2_title">2. Совместимость ядра и iw phy</string>
     <string name="step_3_title">3. Переключение в Monitor Mode</string>
     <string name="step_4_title">4. Захват 802.11 кадров</string>
-    <string name="step_5_title">5. Тест инъекции пакетов</string>
+    <string name="step_5_title">5. Тест инъекции (aireplay-ng)</string>
 
     <string name="status_pending">Ожидание</string>
     <string name="status_running">Проверка…</string>
     <string name="status_success">Успешно</string>
-    <string name="status_partial">Пропущено / Частично</string>
+    <string name="status_partial">Частично / Пропущено</string>
     <string name="status_failed">Не поддерживается</string>
 
     <string name="logs_section_title">Журнал команд и вывод драйвера</string>
@@ -39,12 +42,18 @@
     <string name="logs_tab_raw_driver">Вывод драйвера</string>
     <string name="logs_copy_report">Скопировать отчёт</string>
     <string name="logs_copied_snackbar">Полный диагностический отчёт скопирован в буфер обмена</string>
-    <string name="logs_empty">Нажмите «Запустить полную диагностику», чтобы увидеть выполненные команды и ответы ядра/драйвера.</string>
+    <string name="logs_empty">Нажмите «Запустить полную диагностику», чтобы увидеть подробные логи до и после каждого шага.</string>
     <string name="raw_driver_empty">Сырой вывод iw dev / iw phy / ethtool появится после сканирования оборудования или запуска диагностики.</string>
-    <string name="restore_done_snackbar">Интерфейс возвращён в Managed Mode, системный Wi-Fi включён</string>
+    <string name="restore_done_snackbar">Интерфейс возвращён в Managed Mode, Wi-Fi стек перезапущен</string>
 
-    <string name="scanner_section_title">Найденные Wi-Fi сети (Monitor Mode)</string>
+    <string name="scanner_section_title">Wi-Fi сети в Monitor Mode</string>
     <string name="scanner_start_button">Сканировать сети</string>
     <string name="scanner_stop_button">Остановить скан</string>
+    <string name="scanner_pause_hop">Пауза каналов</string>
+    <string name="scanner_resume_hop">Авто-каналы</string>
+    <string name="scanner_lock_channel">Фиксировать</string>
+    <string name="scanner_filter_all">Все</string>
+    <string name="scanner_filter_24">2.4 GHz</string>
+    <string name="scanner_filter_5">5 GHz</string>
     <string name="scanner_empty">Запустите сканирование в Monitor Mode или полную диагностику, чтобы увидеть BSSID, SSID, канал, RSSI и тип шифрования.</string>
 </resources>

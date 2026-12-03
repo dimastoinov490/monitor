@@ -103,56 +103,107 @@ class WifiDiagnosticUnitTest {
   }
 
   @Test
-  fun `parseIwPhy extracts modes and 2_4 and 5 GHz bands`() {
-    val samplePhy = """
-      Wiphy phy0
-          Supported interface modes:
-               * IBSS
-               * managed
-               * AP
-               * monitor
-               * P2P-client
-               * P2P-GO
-          Band 1:
-              Frequencies:
-                  * 2412 MHz [1] (20.0 dBm)
-                  * 2437 MHz [6] (20.0 dBm)
-          Band 2:
-              Frequencies:
-                  * 5180 MHz [36] (20.0 dBm)
-                  * 5745 MHz [149] (20.0 dBm)
-    """.trimIndent()
+  fun `scanner filters by band sorts and locks channel`() = runTest {
+    val fakeShell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
+        ShellResult(command, "", "", 0)
 
-    val caps = WifiHardwareParser.parseIwPhy(samplePhy, "phy0")
-    assertTrue(caps.supportsMonitorMode)
-    assertTrue(caps.supportsApMode)
-    assertEquals(listOf("2.4 GHz", "5 GHz"), caps.supportedBands)
-    assertEquals(listOf(1, 6), caps.supportedChannels24Ghz)
-    assertEquals(listOf(36, 149), caps.supportedChannels5Ghz)
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation =
+        ToolLocation(toolName, null, "не найдено")
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> = emptyMap()
+    }
+
+    val scanner = WifiMonitorScanner(fakeShell)
+    scanner.ingestBatchOutput(
+      """
+      12:01:10.123456 2437 MHz 11b -70dBm signal BSSID:aa:bb:cc:dd:ee:01 Beacon (Net_2G) CH: 6, PRIVACY [WPA2]
+      12:01:11.123456 5180 MHz 11a -52dBm signal BSSID:aa:bb:cc:dd:ee:02 Beacon (Net_5G) CH: 36, PRIVACY [WPA2]
+      """.trimIndent(),
+      fallbackChannel = null,
+    )
+
+    assertEquals(2, scanner.state.value.visibleNetworks.size)
+    assertEquals("Net_5G", scanner.state.value.visibleNetworks.first().ssid)
+
+    scanner.setBandFilter(BandFilter.BAND_24)
+    assertEquals(1, scanner.state.value.visibleNetworks.size)
+    assertEquals("Net_2G", scanner.state.value.visibleNetworks.first().ssid)
+
+    scanner.setBandFilter(BandFilter.ALL)
+    scanner.setSortOrder(NetworkSortOrder.SSID_ASC)
+    assertEquals("Net_2G", scanner.state.value.visibleNetworks.first().ssid)
+
+    scanner.toggleLockCurrentOrChannel(6, this)
+    assertEquals(6, scanner.state.value.lockedChannel)
+    assertTrue(scanner.state.value.isHoppingPaused)
   }
 
   @Test
-  fun `parseAireplayTest detects working injection and driver block recommendation`() {
-    val okOutput = """
-      14:22:01  Trying broadcast probe requests...
-      14:22:01  Injection is working!
-      14:22:03  Found 3 APs
-    """.trimIndent()
-    val resOk = WifiHardwareParser.parseAireplayTest(okOutput)
-    assertTrue(resOk.injectionWorking)
-    assertEquals(3, resOk.apDetectedCount)
+  fun `compatibilityChecker flags incompatible kernel when monitor and con_mode absent`() = runTest {
+    val fakeShell = object : ShellExecutor {
+      override suspend fun findTool(toolName: String): ToolLocation = when (toolName) {
+        "aireplay-ng" -> ToolLocation(toolName, null, "не найдено")
+        else -> ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+      }
 
-    val blockedOutput = "14:22:05  0/30:   0% No answer"
-    val resBlocked = WifiHardwareParser.parseAireplayTest(blockedOutput)
-    assertFalse(resBlocked.injectionWorking)
-    assertTrue(resBlocked.driverOrFirmwareBlocked)
-    assertTrue(resBlocked.summary.contains("USB"))
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> =
+        RootExecutor.TARGET_TOOLS.associateWith { findTool(it) }
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult {
+        val out = when {
+          command == "id" -> "uid=0(root)"
+          command.contains("uname -r") -> "Generic Phone\n5.15.41-stock"
+          command.contains("/sys/class/net/*") ->
+            "IFACE|wlan0|1|/sys/devices/platform/soc/wlan|wlan|up|10|DRIVER=wlan_stock"
+          command.contains("con_mode") -> ""
+          command.endsWith("dev") -> "phy#0\n\tInterface wlan0\n\t\ttype managed"
+          command.contains("phy") -> """
+            Wiphy phy0
+                Supported interface modes:
+                     * managed
+                     * AP
+          """.trimIndent()
+          else -> ""
+        }
+        return ShellResult(command, out, "", if (command.contains("con_mode")) 1 else 0)
+      }
+    }
+
+    val checker = CompatibilityChecker(fakeShell, NoOpBinaryExtractor)
+    val report = checker.inspect()
+    assertEquals(CompatibilityLevel.INCOMPATIBLE, report.level)
+    assertFalse(report.isCompatible)
+    assertNotNull(report.warningReason)
   }
 
   @Test
-  fun `viewModel accepts operstate=down with UP flag populates networks and runs cascade restore`() = runTest {
+  fun `viewModel adapts to ifindex change operstate=down and runs cascade restore`() = runTest {
     var monitorActive = false
     var conMode = 0
+    var currentIfIndex = 18
     val executedCommands = mutableListOf<String>()
 
     val fakeShell = object : ShellExecutor {
@@ -162,7 +213,7 @@ class WifiDiagnosticUnitTest {
       }
 
       override suspend fun findDiagnosticTools(): Map<String, ToolLocation> =
-        RootShellExecutor.TARGET_TOOLS.associateWith { name ->
+        RootExecutor.TARGET_TOOLS.associateWith { name ->
           if (name == "aireplay-ng") {
             ToolLocation(name, null, "не найдено")
           } else {
@@ -187,20 +238,21 @@ class WifiDiagnosticUnitTest {
           command == "id" -> "uid=0(root) gid=0(root)"
           command.contains("uname -r") -> "Xiaomi Redmi Note 5\n4.4.302-PixelExperience"
           command.contains("/sys/class/net/*") ->
-            "IFACE|wlan0|1|/sys/devices/platform/soc/18800000.qcom,icnss/net/wlan0|icnss|up|DRIVER=icnss"
-          command.contains("con_mode") && command.contains("ABSENT") -> conMode.toString()
-          command.contains("con_mode") && command.contains("&& echo YES") -> "YES"
-          command.contains("echo 4 > /sys/module/wlan/parameters/con_mode") -> {
+            "IFACE|wlan0|1|/sys/devices/platform/soc/18800000.qcom,icnss/net/wlan0|icnss|up|$currentIfIndex|DRIVER=icnss"
+          command.contains("for p in /sys/module/wlan/parameters/con_mode") ->
+            "/sys/module/wlan/parameters/con_mode"
+          command.contains("echo 4 >") -> {
             conMode = 4
             monitorActive = true
+            currentIfIndex = 19
             ""
           }
-          command.contains("echo 0 > /sys/module/wlan/parameters/con_mode") -> {
+          command.contains("echo 0 >") -> {
             conMode = 0
             monitorActive = false
+            currentIfIndex = 20
             ""
           }
-          command.contains("cat /sys/module/wlan/parameters/con_mode") -> conMode.toString()
           command.contains("set type monitor") -> {
             monitorActive = true
             ""
@@ -227,10 +279,11 @@ class WifiDiagnosticUnitTest {
                     Frequencies:
                         * 5180 MHz [36] (20.0 dBm)
           """.trimIndent()
-          command.contains("link show wlan0") ->
-            "18: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500 state DOWN mode DEFAULT"
-          command.contains("operstate") -> "down"
-          command.contains("flags") -> "0x1003"
+          command.contains("link show dev wlan0") ->
+            "$currentIfIndex: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500 state DOWN mode DEFAULT"
+          command.contains("OPER=") ->
+            "OPER=down\nFLAGS=0x1003\nIFIDX=$currentIfIndex\nCON=$conMode"
+          command.contains("ifindex") -> currentIfIndex.toString()
           command.contains("tcpdump") -> """
             12:01:10.123456 2437 MHz 11b -54dBm signal BSSID:aa:bb:cc:dd:ee:ff Beacon (Redmi_AP) CH: 6, PRIVACY [WPA2]
             1 packets captured
@@ -261,9 +314,9 @@ class WifiDiagnosticUnitTest {
     val state = vm.uiState.value
     assertEquals(StepStatus.SUCCESS, state.steps[0].status)
     assertEquals(StepStatus.SUCCESS, state.steps[1].status)
-    // operstate=down при активном флаге UP — не критическая ошибка!
     assertEquals(StepStatus.SUCCESS, state.steps[2].status)
     assertEquals(StepStatus.SUCCESS, state.steps[3].status)
+    assertEquals(19, state.hardware.ifIndex)
     assertEquals(1, state.scannedNetworks.size)
     assertEquals("Redmi_AP", state.scannedNetworks.first().ssid)
 
@@ -271,9 +324,9 @@ class WifiDiagnosticUnitTest {
     advanceUntilIdle()
     assertFalse(monitorActive)
     assertEquals(0, conMode)
+    assertEquals(20, vm.uiState.value.hardware.ifIndex)
     assertEquals("managed", vm.uiState.value.hardware.currentMode)
-    assertTrue(vm.uiState.value.commandLogs.any { it.isPreExecutionNote && it.command.contains("Каскад [1/5]") })
-    assertTrue(executedCommands.any { it.contains("echo 0 > /sys/module/wlan/parameters/con_mode") })
+    assertTrue(executedCommands.any { it.contains("echo 0 >") })
     assertTrue(executedCommands.any { it.contains("svc wifi enable") })
   }
 }

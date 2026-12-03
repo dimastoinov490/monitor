@@ -1,6 +1,6 @@
 {
-  "name": "WiFi Monitor",
-  "description": "Root-приложение для диагностики встроенного Wi-Fi модуля и тестирования Monitor Mode на Android.",
+  "name": "Monitor Mode",
+  "description": "Универсальная root-диагностика Wi-Fi адаптера, работа в Monitor Mode, сканер 802.11 и безопасный каскадный возврат в Managed Mode.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

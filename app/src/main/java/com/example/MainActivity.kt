@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.ActionControlsSection
+import com.example.ui.CompatibilityWarningBanner
 import com.example.ui.DiagnosticChecklistSection
 import com.example.ui.HardwareInfoCard
 import com.example.ui.LogsAndDriverSection
@@ -174,6 +175,13 @@ fun MonitorTesterScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
           ) {
             item {
+              CompatibilityWarningBanner(
+                level = uiState.compatibilityLevel,
+                title = uiState.compatibilityWarningTitle,
+                reason = uiState.compatibilityWarningReason,
+              )
+            }
+            item {
               HardwareInfoCard(hardware = uiState.hardware)
             }
             item {
@@ -197,14 +205,13 @@ fun MonitorTesterScreen(
           ) {
             item {
               MonitorNetworksSection(
-                networks = uiState.scannedNetworks,
-                isScanning = uiState.isScanningNetworks,
-                activeChannel = uiState.activeScanChannel,
-                activeBand = uiState.activeScanBand,
-                capturedFramesCount = uiState.scanCapturedFramesCount,
-                scanStatusMessage = uiState.scanStatusMessage,
+                scanner = uiState.scanner,
                 canToggleScan = canToggleScan,
                 onToggleScan = { viewModel.toggleMonitorScan() },
+                onBandFilterChange = { viewModel.setBandFilter(it) },
+                onSortOrderChange = { viewModel.setSortOrder(it) },
+                onToggleHoppingPause = { viewModel.toggleHoppingPaused() },
+                onToggleChannelLock = { viewModel.toggleChannelLock(it) },
               )
             }
             item {
@@ -229,6 +236,18 @@ fun MonitorTesterScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
           ) {
+            if (uiState.compatibilityLevel != null &&
+              uiState.compatibilityLevel != CompatibilityLevel.COMPATIBLE &&
+              !uiState.compatibilityWarningReason.isNullOrBlank()
+            ) {
+              item {
+                CompatibilityWarningBanner(
+                  level = uiState.compatibilityLevel,
+                  title = uiState.compatibilityWarningTitle,
+                  reason = uiState.compatibilityWarningReason,
+                )
+              }
+            }
             item {
               HardwareInfoCard(hardware = uiState.hardware)
             }
@@ -246,14 +265,13 @@ fun MonitorTesterScreen(
             }
             item {
               MonitorNetworksSection(
-                networks = uiState.scannedNetworks,
-                isScanning = uiState.isScanningNetworks,
-                activeChannel = uiState.activeScanChannel,
-                activeBand = uiState.activeScanBand,
-                capturedFramesCount = uiState.scanCapturedFramesCount,
-                scanStatusMessage = uiState.scanStatusMessage,
+                scanner = uiState.scanner,
                 canToggleScan = canToggleScan,
                 onToggleScan = { viewModel.toggleMonitorScan() },
+                onBandFilterChange = { viewModel.setBandFilter(it) },
+                onSortOrderChange = { viewModel.setSortOrder(it) },
+                onToggleHoppingPause = { viewModel.toggleHoppingPaused() },
+                onToggleChannelLock = { viewModel.toggleChannelLock(it) },
               )
             }
             item {
