@@ -21,6 +21,8 @@ data class IwPhyCapabilities(
   val phyName: String,
   val supportedModes: List<String>,
   val supportedBands: List<String>,
+  val supportedChannels24Ghz: List<Int> = emptyList(),
+  val supportedChannels5Ghz: List<Int> = emptyList(),
 ) {
   val supportsMonitorMode: Boolean
     get() = supportedModes.any { it.equals("monitor", ignoreCase = true) }
@@ -36,6 +38,13 @@ data class EthtoolInfo(
   val busInfo: String?,
 )
 
+data class InterfaceLinkStatus(
+  val hasUpFlag: Boolean,
+  val operState: String,
+  val isUpForMonitor: Boolean,
+  val isOperStateDownWithUpFlag: Boolean,
+)
+
 data class TcpdumpParseResult(
   val capturedFrames: Int,
   val summaryLine: String,
@@ -45,6 +54,30 @@ data class AireplayTestResult(
   val injectionWorking: Boolean,
   val apDetectedCount: Int,
   val summary: String,
+  val driverOrFirmwareBlocked: Boolean = false,
+)
+
+enum class WifiEncryptionType(val label: String) {
+  OPEN("Open"),
+  WEP("WEP"),
+  WPA("WPA"),
+  WPA2("WPA2"),
+  WPA_WPA2("WPA/WPA2"),
+  WPA3("WPA3"),
+  UNKNOWN("—"),
+}
+
+data class ScannedWifiNetwork(
+  val bssid: String,
+  val ssid: String,
+  val isHiddenSsid: Boolean,
+  val frequencyMhz: Int?,
+  val channel: Int?,
+  val band: String,
+  val rssiDbm: Int?,
+  val encryption: WifiEncryptionType,
+  val frameCount: Int = 1,
+  val lastSeenMs: Long = System.currentTimeMillis(),
 )
 
 object WifiHardwareParser {
@@ -78,24 +111,19 @@ object WifiHardwareParser {
     val internalSysfs = sysfsEntries.filter(::isInternalWirelessInterface)
     val internalNames = internalSysfs.map { it.name }.toSet()
 
-    // Prefer wlan0 if it is an internal wireless interface
     if ("wlan0" in internalNames) return "wlan0"
 
-    // Next prefer any wlan* internal interface from sysfs
     val wlanSysfs = internalSysfs
       .filter { it.name.startsWith("wlan") || it.name.startsWith("swlan") }
       .sortedBy { it.name }
     if (wlanSysfs.isNotEmpty()) return wlanSysfs.first().name
 
-    // Next check any other internal wireless interface (excluding p2p/ap helper if primary exists)
     val nonHelperSysfs = internalSysfs.filterNot {
       it.name.startsWith("p2p") || it.name.startsWith("ap")
     }
     if (nonHelperSysfs.isNotEmpty()) return nonHelperSysfs.first().name
     if (internalSysfs.isNotEmpty()) return internalSysfs.first().name
 
-    // Fallback to iw dev interfaces if sysfs did not expose /wireless (rare drivers),
-    // still strictly rejecting USB/rndis names
     val iwCandidates = iwInterfaces
       .map { it.name }
       .filterNot { name ->
@@ -178,6 +206,8 @@ object WifiHardwareParser {
     val lines = selectedSection.second
     val modes = linkedSetOf<String>()
     val bands = linkedSetOf<String>()
+    val channels24 = linkedSetOf<Int>()
+    val channels5 = linkedSetOf<Int>()
 
     var inModesBlock = false
     var modesIndent = -1
@@ -203,12 +233,20 @@ object WifiHardwareParser {
         }
       }
 
-      val freqMatch = Regex("""\*\s+(\d+(?:\.\d+)?)\s+MHz""").find(trimmed)
+      val freqMatch = Regex("""\*\s+(\d+(?:\.\d+)?)\s+MHz(?:\s+\[(\d+)\])?""").find(trimmed)
       if (freqMatch != null) {
         val mhz = freqMatch.groupValues[1].toDoubleOrNull() ?: continue
+        val disabled = trimmed.contains("(disabled)", ignoreCase = true)
+        val chNum = freqMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: frequencyToChannel(mhz.toInt())
         when {
-          mhz in 2400.0..2499.0 -> bands.add("2.4 GHz")
-          mhz in 4900.0..5899.0 -> bands.add("5 GHz")
+          mhz in 2400.0..2499.0 -> {
+            bands.add("2.4 GHz")
+            if (!disabled && chNum != null) channels24.add(chNum)
+          }
+          mhz in 4900.0..5899.0 -> {
+            bands.add("5 GHz")
+            if (!disabled && chNum != null) channels5.add(chNum)
+          }
           mhz >= 5925.0 -> bands.add("6 GHz")
         }
       }
@@ -218,6 +256,8 @@ object WifiHardwareParser {
       phyName = phyName,
       supportedModes = modes.toList(),
       supportedBands = bands.toList(),
+      supportedChannels24Ghz = channels24.toList(),
+      supportedChannels5Ghz = channels5.toList(),
     )
   }
 
@@ -275,14 +315,46 @@ object WifiHardwareParser {
     return null
   }
 
-  fun isInterfaceUpFromIpLink(ipLinkOutput: String, operState: String?): Boolean {
-    val hasUpFlag = Regex("""<[^>]*\bUP\b[^>]*>""").containsMatchIn(ipLinkOutput)
-    val stateUp = ipLinkOutput.contains("state UP", ignoreCase = true) ||
-      ipLinkOutput.contains("state UNKNOWN", ignoreCase = true) ||
-      operState.equals("up", ignoreCase = true) ||
-      operState.equals("unknown", ignoreCase = true)
-    return hasUpFlag && stateUp
+  /**
+   * В Monitor Mode (особенно на драйверах Qualcomm icnss / qcacld с con_mode=4)
+   * ядро часто выставляет operstate=down / state DOWN из-за отсутствия carrier/ассоциации.
+   * Критерием работоспособности интерфейса является административный флаг UP (IFF_UP = 0x1).
+   */
+  fun evaluateInterfaceLinkStatus(
+    ipLinkOutput: String,
+    operState: String?,
+    sysfsFlagsHex: String? = null,
+  ): InterfaceLinkStatus {
+    val hasIpUpFlag = Regex("""<[^>]*\bUP\b[^>]*>""").containsMatchIn(ipLinkOutput) ||
+      Regex("""\bUP\b\s+RUNNING|flags=\d+<[^>]*\bUP\b""").containsMatchIn(ipLinkOutput)
+
+    val parsedFlags = sysfsFlagsHex
+      ?.trim()
+      ?.removePrefix("0x")
+      ?.removePrefix("0X")
+      ?.toLongOrNull(16)
+    val hasSysfsIffUp = parsedFlags != null && (parsedFlags and 0x1L) != 0L
+
+    val hasUpFlag = hasIpUpFlag || hasSysfsIffUp
+    val normalizedOper = operState?.trim()?.ifBlank { null }
+      ?: Regex("""state\s+(\S+)""", RegexOption.IGNORE_CASE)
+        .find(ipLinkOutput)?.groupValues?.get(1)?.lowercase()
+      ?: "unknown"
+
+    val isOperDown = normalizedOper.equals("down", ignoreCase = true)
+    return InterfaceLinkStatus(
+      hasUpFlag = hasUpFlag,
+      operState = normalizedOper,
+      isUpForMonitor = hasUpFlag,
+      isOperStateDownWithUpFlag = hasUpFlag && isOperDown,
+    )
   }
+
+  fun isInterfaceUpFromIpLink(
+    ipLinkOutput: String,
+    operState: String?,
+    sysfsFlagsHex: String? = null,
+  ): Boolean = evaluateInterfaceLinkStatus(ipLinkOutput, operState, sysfsFlagsHex).isUpForMonitor
 
   fun parseTcpdumpCapture(stdout: String, stderr: String): TcpdumpParseResult {
     val combined = "$stdout\n$stderr"
@@ -316,20 +388,119 @@ object WifiHardwareParser {
     return TcpdumpParseResult(capturedFrames = count, summaryLine = summary)
   }
 
+  fun frequencyToChannel(mhz: Int): Int? = when {
+    mhz in 2412..2472 -> ((mhz - 2412) / 5) + 1
+    mhz == 2484 -> 14
+    mhz in 5160..5885 -> (mhz - 5000) / 5
+    mhz in 5955..7115 -> (mhz - 5950) / 5
+    else -> null
+  }
+
+  fun bandForFrequencyOrChannel(frequencyMhz: Int?, channel: Int?): String = when {
+    frequencyMhz != null && frequencyMhz in 2400..2499 -> "2.4 GHz"
+    frequencyMhz != null && frequencyMhz in 4900..5899 -> "5 GHz"
+    frequencyMhz != null && frequencyMhz >= 5925 -> "6 GHz"
+    channel != null && channel in 1..14 -> "2.4 GHz"
+    channel != null && channel >= 32 -> "5 GHz"
+    else -> "—"
+  }
+
+  /**
+   * Парсит строку вывода `tcpdump -l -n -e -v -i <iface>` (radiotap + 802.11 Beacon / Probe Response).
+   * Извлекает BSSID, SSID, частоту/канал, RSSI (dBm) и тип шифрования (Open/WEP/WPA/WPA2/WPA3).
+   */
+  fun parseTcpdump80211Line(
+    line: String,
+    nowMs: Long = System.currentTimeMillis(),
+    fallbackChannel: Int? = null,
+  ): ScannedWifiNetwork? {
+    val trimmed = line.trim()
+    if (trimmed.isEmpty()) return null
+
+    // Интересуют кадры Beacon / Probe Response (или 802.11 кадры с явным BSSID)
+    val beaconOrProbeMatch = Regex("""\b(Beacon|Probe Response)\s*\(([^)]*)\)""").find(trimmed)
+    val bssidMatch = Regex("""\bBSSID:([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})""").find(trimmed)
+      ?: Regex("""\bSA:([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})""").find(trimmed)
+        ?.takeIf { beaconOrProbeMatch != null }
+      ?: return null
+
+    val bssid = bssidMatch.groupValues[1].uppercase()
+    if (bssid == "FF:FF:FF:FF:FF:FF" || bssid == "00:00:00:00:00:00") return null
+    if (beaconOrProbeMatch == null) return null
+
+    val rawSsid = beaconOrProbeMatch.groupValues[2].trim()
+    val isHidden = rawSsid.isEmpty()
+    val ssid = if (isHidden) "<скрытая сеть>" else rawSsid
+
+    val freqMhz = Regex("""\b(\d{4})\s*MHz\b""").find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+    val parsedChannel = Regex("""\bCH:\s*(\d+)\b""").find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+      ?: freqMhz?.let(::frequencyToChannel)
+      ?: fallbackChannel
+    val band = bandForFrequencyOrChannel(freqMhz, parsedChannel)
+
+    val rssiDbm = Regex("""(-\d{1,3})\s*dBm(?:\s+signal)?""").find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+      ?.takeIf { it in -110..-5 }
+
+    val encryption = detectEncryption(trimmed)
+
+    return ScannedWifiNetwork(
+      bssid = bssid,
+      ssid = ssid,
+      isHiddenSsid = isHidden,
+      frequencyMhz = freqMhz,
+      channel = parsedChannel,
+      band = band,
+      rssiDbm = rssiDbm,
+      encryption = encryption,
+      frameCount = 1,
+      lastSeenMs = nowMs,
+    )
+  }
+
+  private fun detectEncryption(frameText: String): WifiEncryptionType {
+    val upper = frameText.uppercase()
+    val hasWpa3 = upper.contains("WPA3") || Regex("""\bSAE\b""").containsMatchIn(upper)
+    val hasWpa2 = upper.contains("WPA2") || Regex("""\bRSN\b""").containsMatchIn(upper)
+    val hasWpa1 = Regex("""\bWPA\b(?!2|3)""").containsMatchIn(upper)
+    val hasWep = Regex("""\bWEP\b""").containsMatchIn(upper)
+    val hasPrivacy = upper.contains("PRIVACY")
+
+    return when {
+      hasWpa3 -> WifiEncryptionType.WPA3
+      hasWpa2 && hasWpa1 -> WifiEncryptionType.WPA_WPA2
+      hasWpa2 -> WifiEncryptionType.WPA2
+      hasWpa1 -> WifiEncryptionType.WPA
+      hasWep || hasPrivacy -> WifiEncryptionType.WEP
+      else -> WifiEncryptionType.OPEN
+    }
+  }
+
   fun parseAireplayTest(output: String): AireplayTestResult {
     val working = output.contains("Injection is working!", ignoreCase = true)
     val apCount = Regex("""Found\s+(\d+)\s+AP""").find(output)?.groupValues?.get(1)?.toIntOrNull() ?: 0
     val pctMatch = Regex("""(\d+)/(\d+)\s*:\s*(\d+)%""").find(output)
+
+    val driverBlocked = !working && (
+      output.contains("No answer", ignoreCase = true) ||
+        output.contains("0/30", ignoreCase = true) ||
+        output.contains("Operation not supported", ignoreCase = true) ||
+        output.contains("EOPNOTSUPP", ignoreCase = true) ||
+        output.contains("ARP linktype is set to 1", ignoreCase = true) ||
+        output.contains("not supported", ignoreCase = true)
+      )
 
     val summary = when {
       working && pctMatch != null ->
         "Injection is working! Успешно ${pctMatch.groupValues[1]}/${pctMatch.groupValues[2]} (${pctMatch.groupValues[3]}%)"
       working ->
         "Injection is working! (обнаружено AP: $apCount)"
-      output.contains("No answer", ignoreCase = true) ->
-        "Инъекция не подтверждена: нет ответа от AP (No answer)"
       output.contains("ARP linktype is set to 1", ignoreCase = true) ->
-        "Интерфейс не в Monitor Mode (ARPHRD_ETHER вместо IEEE80211_RADIOTAP)"
+        "Отказ драйвера: интерфейс не в IEEE80211_RADIOTAP. Для инъекции пакетов рекомендуется внешний USB Wi-Fi адаптер (OTG)."
+      output.contains("Operation not supported", ignoreCase = true) ||
+        output.contains("EOPNOTSUPP", ignoreCase = true) ->
+        "Ограничение драйвера/прошивки встроенного чипа (Operation not supported). Для инъекции используйте внешний USB Wi-Fi адаптер через OTG."
+      output.contains("No answer", ignoreCase = true) || output.contains("0/30", ignoreCase = true) ->
+        "Инъекция не подтверждена (0/30, No answer): прошивка встроенного модуля блокирует отправку raw-кадров. Рекомендуется внешний USB Wi-Fi адаптер через OTG."
       output.isBlank() ->
         "aireplay-ng не вернул вывод"
       else -> {
@@ -343,6 +514,7 @@ object WifiHardwareParser {
       injectionWorking = working,
       apDetectedCount = apCount,
       summary = summary,
+      driverOrFirmwareBlocked = driverBlocked,
     )
   }
 }

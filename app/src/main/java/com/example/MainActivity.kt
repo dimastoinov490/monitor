@@ -51,6 +51,7 @@ import com.example.ui.ActionControlsSection
 import com.example.ui.DiagnosticChecklistSection
 import com.example.ui.HardwareInfoCard
 import com.example.ui.LogsAndDriverSection
+import com.example.ui.MonitorNetworksSection
 import com.example.ui.theme.LocalDiagnosticColors
 import com.example.ui.theme.WiFiMonitorTheme
 import kotlinx.coroutines.launch
@@ -61,7 +62,11 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     setContent {
       WiFiMonitorTheme {
-        MonitorTesterScreen()
+        val context = LocalContext.current
+        val vm: MonitorTesterViewModel = viewModel(
+          factory = remember(context) { MonitorTesterViewModel.factory(context) },
+        )
+        MonitorTesterScreen(viewModel = vm)
       }
     }
   }
@@ -70,7 +75,7 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MonitorTesterScreen(
-  viewModel: MonitorTesterViewModel = viewModel(),
+  viewModel: MonitorTesterViewModel,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
@@ -121,6 +126,7 @@ fun MonitorTesterScreen(
               onClick = { viewModel.refreshHardwareInfo() },
               enabled = !uiState.isRunningDiagnostics &&
                 !uiState.isRestoringManagedMode &&
+                !uiState.isScanningNetworks &&
                 !uiState.hardware.isDetecting,
               modifier = Modifier
                 .size(48.dp)
@@ -145,6 +151,8 @@ fun MonitorTesterScreen(
         snackbarHostState.showSnackbar(context.getString(R.string.logs_copied_snackbar))
       }
     }
+
+    val canToggleScan = !uiState.isRunningDiagnostics && !uiState.isRestoringManagedMode
 
     BoxWithConstraints(
       modifier = Modifier
@@ -172,6 +180,7 @@ fun MonitorTesterScreen(
               ActionControlsSection(
                 isRunningDiagnostics = uiState.isRunningDiagnostics,
                 isRestoringManagedMode = uiState.isRestoringManagedMode,
+                isScanningNetworks = uiState.isScanningNetworks,
                 onRunDiagnostics = { viewModel.runFullDiagnostics() },
                 onRestoreManagedMode = { viewModel.restoreManagedMode() },
               )
@@ -186,6 +195,18 @@ fun MonitorTesterScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(bottom = 24.dp),
           ) {
+            item {
+              MonitorNetworksSection(
+                networks = uiState.scannedNetworks,
+                isScanning = uiState.isScanningNetworks,
+                activeChannel = uiState.activeScanChannel,
+                activeBand = uiState.activeScanBand,
+                capturedFramesCount = uiState.scanCapturedFramesCount,
+                scanStatusMessage = uiState.scanStatusMessage,
+                canToggleScan = canToggleScan,
+                onToggleScan = { viewModel.toggleMonitorScan() },
+              )
+            }
             item {
               LogsAndDriverSection(
                 commandLogs = uiState.commandLogs,
@@ -215,12 +236,25 @@ fun MonitorTesterScreen(
               ActionControlsSection(
                 isRunningDiagnostics = uiState.isRunningDiagnostics,
                 isRestoringManagedMode = uiState.isRestoringManagedMode,
+                isScanningNetworks = uiState.isScanningNetworks,
                 onRunDiagnostics = { viewModel.runFullDiagnostics() },
                 onRestoreManagedMode = { viewModel.restoreManagedMode() },
               )
             }
             item {
               DiagnosticChecklistSection(steps = uiState.steps)
+            }
+            item {
+              MonitorNetworksSection(
+                networks = uiState.scannedNetworks,
+                isScanning = uiState.isScanningNetworks,
+                activeChannel = uiState.activeScanChannel,
+                activeBand = uiState.activeScanBand,
+                capturedFramesCount = uiState.scanCapturedFramesCount,
+                scanStatusMessage = uiState.scanStatusMessage,
+                canToggleScan = canToggleScan,
+                onToggleScan = { viewModel.toggleMonitorScan() },
+              )
             }
             item {
               LogsAndDriverSection(

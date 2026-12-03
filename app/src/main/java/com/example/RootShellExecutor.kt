@@ -1,9 +1,13 @@
 package com.example
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
@@ -11,6 +15,7 @@ import java.io.DataOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ShellResult(
   val command: String,
@@ -42,8 +47,21 @@ data class ToolLocation(
   }
 }
 
+interface StreamingProcessHandle {
+  val isActive: Boolean
+  suspend fun stop()
+}
+
 interface ShellExecutor {
   suspend fun executeRoot(command: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ShellResult
+
+  fun startStreamingRoot(
+    scope: CoroutineScope,
+    command: String,
+    onStdoutLine: suspend (String) -> Unit,
+    onStderrLine: suspend (String) -> Unit = {},
+    onExit: suspend (Int) -> Unit = {},
+  ): StreamingProcessHandle
 
   suspend fun findTool(toolName: String): ToolLocation
 
@@ -166,6 +184,99 @@ class RootShellExecutor(
         }
       }
     }
+
+  /**
+   * Запускает длительный root-процесс (например, tcpdump -l -n -e -v) и отдаёт stdout/stderr построчно.
+   * Через `exec` заменяет шелл целевым бинарником (при необходимости выводит PID), что упрощает остановку.
+   */
+  override fun startStreamingRoot(
+    scope: CoroutineScope,
+    command: String,
+    onStdoutLine: suspend (String) -> Unit,
+    onStderrLine: suspend (String) -> Unit,
+    onExit: suspend (Int) -> Unit,
+  ): StreamingProcessHandle {
+    val activeFlag = AtomicBoolean(true)
+    var processRef: Process? = null
+    var remotePid: Int? = null
+
+    val job: Job = scope.launch(ioDispatcher) {
+      var exitCode = -1
+      try {
+        val process = ProcessBuilder("su")
+          .redirectErrorStream(false)
+          .start()
+        processRef = process
+
+        val stdin = DataOutputStream(process.outputStream)
+        val envPrefix =
+          "export PATH=/system/bin:/system/xbin:/vendor/bin:/sbin:/data/data/com.termux/files/usr/bin:\$PATH\n"
+        // Печатаем PID шелла перед exec, чтобы при остановке гарантированно отправить SIGINT процессу.
+        stdin.writeBytes(envPrefix)
+        stdin.writeBytes("echo \"__WM_PID__:\$\$\"\n")
+        stdin.writeBytes("exec $command\n")
+        stdin.flush()
+        stdin.close()
+
+        coroutineScope {
+          val stdoutJob = launch {
+            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+              while (isActive) {
+                val line = reader.readLine() ?: break
+                if (line.startsWith("__WM_PID__:")) {
+                  remotePid = line.removePrefix("__WM_PID__:").trim().toIntOrNull()
+                } else {
+                  onStdoutLine(line)
+                }
+              }
+            }
+          }
+          val stderrJob = launch {
+            BufferedReader(InputStreamReader(process.errorStream)).use { reader ->
+              while (isActive) {
+                val line = reader.readLine() ?: break
+                onStderrLine(line)
+              }
+            }
+          }
+          exitCode = process.waitFor()
+          stdoutJob.join()
+          stderrJob.join()
+        }
+      } catch (e: IOException) {
+        onStderrLine("Не удалось запустить потоковый root-процесс: ${e.message ?: "IOException"}")
+      } catch (e: Exception) {
+        if (isActive) {
+          onStderrLine("Ошибка потокового root-процесса: ${e.message ?: e::class.java.simpleName}")
+        }
+      } finally {
+        activeFlag.set(false)
+        processRef?.let {
+          if (it.isAlive) destroyProcessTree(it)
+        }
+        onExit(exitCode)
+      }
+    }
+
+    return object : StreamingProcessHandle {
+      override val isActive: Boolean
+        get() = activeFlag.get() && job.isActive
+
+      override suspend fun stop() {
+        activeFlag.set(false)
+        remotePid?.let { pid ->
+          // Мягко отправляем SIGINT, затем SIGKILL если не завершился
+          executeRoot("kill -INT $pid 2>/dev/null || true", timeoutMs = 2_000L)
+        }
+        processRef?.let {
+          if (it.isAlive) {
+            withContext(ioDispatcher) { destroyProcessTree(it) }
+          }
+        }
+        job.cancel()
+      }
+    }
+  }
 
   override suspend fun findTool(toolName: String): ToolLocation {
     val sanitized = toolName.replace(Regex("[^a-zA-Z0-9._-]"), "")

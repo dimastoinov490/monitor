@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.theme.WiFiMonitorTheme
+import kotlinx.coroutines.CoroutineScope
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -31,10 +32,21 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `main diagnostic screen renders hardware card checklist and logs`() {
+  fun `main diagnostic screen renders hardware card checklist scanner and logs`() {
     val fakeExecutor = object : ShellExecutor {
       override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
         ShellResult(command = command, stdout = "uid=0(root)", stderr = "", exitCode = 0)
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
 
       override suspend fun findTool(toolName: String): ToolLocation =
         ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
@@ -44,7 +56,11 @@ class ExampleRobolectricTest {
           ToolLocation(it, "/system/bin/$it", "/system/bin")
         }
     }
-    val vm = MonitorTesterViewModel(shellExecutor = fakeExecutor, autoLoadHardwareOnInit = false)
+    val vm = MonitorTesterViewModel(
+      shellExecutor = fakeExecutor,
+      binaryExtractor = NoOpBinaryExtractor,
+      autoLoadHardwareOnInit = false,
+    )
 
     composeTestRule.setContent {
       WiFiMonitorTheme(dynamicColor = false) {
@@ -57,6 +73,11 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("run_diagnostics_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("restore_managed_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("diagnostic_step_1").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("main_list").performScrollToNode(hasTestTag("toggle_scan_button"))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("toggle_scan_button").assertIsDisplayed()
+
     composeTestRule.onNodeWithTag("main_list").performScrollToNode(hasTestTag("tab_raw_driver"))
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("tab_raw_driver").assertIsDisplayed()

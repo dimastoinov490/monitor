@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,13 +31,16 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,7 +70,9 @@ import androidx.compose.ui.unit.sp
 import com.example.CommandLogEntry
 import com.example.DiagnosticStep
 import com.example.R
+import com.example.ScannedWifiNetwork
 import com.example.StepStatus
+import com.example.WifiEncryptionType
 import com.example.WifiHardwareInfo
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDiagnosticColors
@@ -343,6 +348,7 @@ private fun CapabilityChip(
 fun ActionControlsSection(
   isRunningDiagnostics: Boolean,
   isRestoringManagedMode: Boolean,
+  isScanningNetworks: Boolean,
   onRunDiagnostics: () -> Unit,
   onRestoreManagedMode: () -> Unit,
   modifier: Modifier = Modifier,
@@ -362,7 +368,7 @@ fun ActionControlsSection(
       ) {
         RunDiagnosticsButton(
           isRunning = isRunningDiagnostics,
-          enabled = !busy,
+          enabled = !busy && !isScanningNetworks,
           onClick = onRunDiagnostics,
           modifier = Modifier.weight(1f),
         )
@@ -380,7 +386,7 @@ fun ActionControlsSection(
       ) {
         RunDiagnosticsButton(
           isRunning = isRunningDiagnostics,
-          enabled = !busy,
+          enabled = !busy && !isScanningNetworks,
           onClick = onRunDiagnostics,
           modifier = Modifier.fillMaxWidth(),
         )
@@ -643,6 +649,235 @@ private fun DiagnosticStepCard(step: DiagnosticStep) {
 }
 
 @Composable
+fun MonitorNetworksSection(
+  networks: List<ScannedWifiNetwork>,
+  isScanning: Boolean,
+  activeChannel: Int?,
+  activeBand: String?,
+  capturedFramesCount: Int,
+  scanStatusMessage: String?,
+  canToggleScan: Boolean,
+  onToggleScan: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val diagColors = LocalDiagnosticColors.current
+
+  Surface(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("monitor_networks_panel"),
+    shape = MaterialTheme.shapes.large,
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, diagColors.cardBorder),
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Sensors,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp),
+          )
+          Column {
+            Text(
+              text = stringResource(R.string.scanner_section_title),
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+            if (isScanning && activeChannel != null) {
+              Text(
+                text = "Канал $activeChannel (${activeBand ?: "—"}) · кадров: $capturedFramesCount",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+          }
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        StatusPill(
+          text = "${networks.size}",
+          color = if (networks.isNotEmpty()) diagColors.success else diagColors.pending,
+          background = if (networks.isNotEmpty()) diagColors.successContainer else diagColors.pendingContainer,
+        )
+      }
+
+      FilledTonalButton(
+        onClick = onToggleScan,
+        enabled = canToggleScan || isScanning,
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .testTag("toggle_scan_button"),
+        shape = MaterialTheme.shapes.medium,
+      ) {
+        if (isScanning) {
+          Icon(
+            imageVector = Icons.Rounded.Stop,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(text = stringResource(R.string.scanner_stop_button))
+        } else {
+          Icon(
+            imageVector = Icons.Rounded.Sensors,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(text = stringResource(R.string.scanner_start_button))
+        }
+      }
+
+      if (!scanStatusMessage.isNullOrBlank()) {
+        Text(
+          text = scanStatusMessage,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
+      if (networks.isEmpty()) {
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = diagColors.mutedSurface,
+          border = BorderStroke(1.dp, diagColors.cardBorder),
+        ) {
+          Text(
+            text = stringResource(R.string.scanner_empty),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(12.dp),
+          )
+        }
+      } else {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          networks.forEach { net ->
+            ScannedNetworkRow(network = net)
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ScannedNetworkRow(network: ScannedWifiNetwork) {
+  val diagColors = LocalDiagnosticColors.current
+  val rssi = network.rssiDbm
+  val rssiColor = when {
+    rssi == null -> diagColors.pending
+    rssi >= -60 -> diagColors.success
+    rssi >= -75 -> diagColors.warning
+    else -> diagColors.error
+  }
+  val rssiBg = when {
+    rssi == null -> diagColors.pendingContainer
+    rssi >= -60 -> diagColors.successContainer
+    rssi >= -75 -> diagColors.warningContainer
+    else -> diagColors.errorContainer
+  }
+
+  val encColor = when (network.encryption) {
+    WifiEncryptionType.OPEN -> diagColors.warning
+    WifiEncryptionType.WEP -> diagColors.error
+    WifiEncryptionType.WPA3 -> diagColors.success
+    else -> MaterialTheme.colorScheme.primary
+  }
+  val encBg = when (network.encryption) {
+    WifiEncryptionType.OPEN -> diagColors.warningContainer
+    WifiEncryptionType.WEP -> diagColors.errorContainer
+    WifiEncryptionType.WPA3 -> diagColors.successContainer
+    else -> MaterialTheme.colorScheme.primaryContainer
+  }
+
+  Surface(
+    shape = MaterialTheme.shapes.small,
+    color = diagColors.mutedSurface,
+    border = BorderStroke(1.dp, diagColors.cardBorder),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(10.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = network.ssid,
+          style = MaterialTheme.typography.titleSmall.copy(
+            fontStyle = if (network.isHiddenSsid) FontStyle.Italic else FontStyle.Normal,
+          ),
+          color = if (network.isHiddenSsid) {
+            MaterialTheme.colorScheme.onSurfaceVariant
+          } else {
+            MaterialTheme.colorScheme.onSurface
+          },
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        StatusPill(
+          text = if (rssi != null) "$rssi dBm" else "— dBm",
+          color = rssiColor,
+          background = rssiBg,
+        )
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = buildString {
+            append(network.bssid)
+            network.channel?.let { append(" · CH $it") }
+            if (network.band != "—") append(" (${network.band})")
+          },
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        StatusPill(
+          text = network.encryption.label,
+          color = encColor,
+          background = encBg,
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun StatusPill(
   text: String,
   color: Color,
@@ -832,6 +1067,26 @@ fun LogsAndDriverSection(
 @Composable
 private fun CommandLogBlock(entry: CommandLogEntry) {
   val diagColors = LocalDiagnosticColors.current
+  if (entry.isPreExecutionNote) {
+    Surface(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(8.dp),
+      color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+    ) {
+      Text(
+        text = "[${entry.timestamp}] ${entry.command}",
+        style = MaterialTheme.typography.bodySmall.copy(
+          fontWeight = FontWeight.Medium,
+          fontSize = 11.5.sp,
+        ),
+        color = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+      )
+    }
+    return
+  }
+
   val exitOk = entry.exitCode == 0 && !entry.timedOut
 
   Column(

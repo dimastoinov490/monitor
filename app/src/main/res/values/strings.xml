@@ -42,4 +42,9 @@
     <string name="logs_empty">Нажмите «Запустить полную диагностику», чтобы увидеть выполненные команды и ответы ядра/драйвера.</string>
     <string name="raw_driver_empty">Сырой вывод iw dev / iw phy / ethtool появится после сканирования оборудования или запуска диагностики.</string>
     <string name="restore_done_snackbar">Интерфейс возвращён в Managed Mode, системный Wi-Fi включён</string>
+
+    <string name="scanner_section_title">Найденные Wi-Fi сети (Monitor Mode)</string>
+    <string name="scanner_start_button">Сканировать сети</string>
+    <string name="scanner_stop_button">Остановить скан</string>
+    <string name="scanner_empty">Запустите сканирование в Monitor Mode или полную диагностику, чтобы увидеть BSSID, SSID, канал, RSSI и тип шифрования.</string>
 </resources>
