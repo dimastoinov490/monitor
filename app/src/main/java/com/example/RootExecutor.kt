@@ -38,18 +38,19 @@ data class ToolLocation(
 ) {
   val isAvailable: Boolean get() = !path.isNullOrBlank()
 
-  fun formatInvocation(args: String): String {
+  fun formatInvocation(args: String = "", timeoutSeconds: Int? = null): String {
     val resolvedPath = path ?: name
     val suffix = if (args.isNotBlank()) " $args" else ""
+    val timeoutPrefix = if (timeoutSeconds != null && timeoutSeconds > 0) "timeout $timeoutSeconds " else ""
     return when {
       chrootRoot != null -> {
         val relativeBinary = resolvedPath.removePrefix(chrootRoot)
-        "chroot $chrootRoot /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $relativeBinary$suffix"
+        "${timeoutPrefix}chroot \"$chrootRoot\" /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \"$relativeBinary\"$suffix"
       }
       !ldLibraryPath.isNullOrBlank() ->
-        "env LD_LIBRARY_PATH=\"$ldLibraryPath:\$LD_LIBRARY_PATH\" $resolvedPath$suffix"
+        "export LD_LIBRARY_PATH=\"$ldLibraryPath:\$LD_LIBRARY_PATH\" && ${timeoutPrefix}\"$resolvedPath\"$suffix"
       else ->
-        "$resolvedPath$suffix"
+        "${timeoutPrefix}\"$resolvedPath\"$suffix"
     }
   }
 }
@@ -81,7 +82,7 @@ interface ShellExecutor {
 
 interface DiagnosticLogger {
   fun logBefore(actionDescription: String)
-  fun logAfter(result: ShellResult, summaryNote: String? = null)
+  fun logAfter(result: ShellResult, summaryNote: String? = null, stepLabel: String? = null)
   fun logNote(message: String, isError: Boolean = false)
 }
 
@@ -225,8 +226,16 @@ class RootExecutor(
         val envPrefix =
           "export PATH=/system/bin:/system/xbin:/vendor/bin:/sbin:/data/data/com.termux/files/usr/bin:\$PATH\n"
         stdin.writeBytes(envPrefix)
-        stdin.writeBytes("echo \"__WM_PID__:\$\$\"\n")
-        stdin.writeBytes("exec $command\n")
+        val trimmedCmd = command.trimStart()
+        if (trimmedCmd.startsWith("export ") && trimmedCmd.contains(" && ")) {
+          val (exportsPart, execTarget) = trimmedCmd.split(" && ", limit = 2)
+          stdin.writeBytes("$exportsPart\n")
+          stdin.writeBytes("echo \"__WM_PID__:\$\$\"\n")
+          stdin.writeBytes("exec $execTarget\n")
+        } else {
+          stdin.writeBytes("echo \"__WM_PID__:\$\$\"\n")
+          stdin.writeBytes("exec $command\n")
+        }
         stdin.flush()
         stdin.close()
 

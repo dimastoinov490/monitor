@@ -284,6 +284,8 @@ class WifiDiagnosticUnitTest {
           command.contains("OPER=") ->
             "OPER=down\nFLAGS=0x1003\nIFIDX=$currentIfIndex\nCON=$conMode"
           command.contains("ifindex") -> currentIfIndex.toString()
+          command.contains("WIFI_ON=") -> "WIFI_ON=1\nWi-Fi is enabled"
+          command.contains("libaireplay-ng.so") -> "Trying broadcast probe requests...\n0/30: 0%"
           command.contains("tcpdump") -> """
             12:01:10.123456 2437 MHz 11b -54dBm signal BSSID:aa:bb:cc:dd:ee:ff Beacon (Redmi_AP) CH: 6, PRIVACY [WPA2]
             1 packets captured
@@ -291,7 +293,8 @@ class WifiDiagnosticUnitTest {
           """.trimIndent()
           else -> ""
         }
-        return ShellResult(command = command, stdout = out, stderr = "", exitCode = 0)
+        val code = if (command.contains("libaireplay-ng.so")) 1 else 0
+        return ShellResult(command = command, stdout = out, stderr = "", exitCode = code)
       }
     }
 
@@ -347,6 +350,9 @@ class WifiDiagnosticUnitTest {
             "wlan0|/sys/devices/platform/soc/icnss/net/wlan0\np2p0|/sys/devices/platform/soc/icnss/net/p2p0"
           command.contains("pgrep") -> "DEAD"
           command.endsWith("dev") -> "phy#0\n\tInterface wlan0\n\t\ttype managed"
+          command.contains("link show dev wlan0") ->
+            "21: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500 state UP mode DEFAULT"
+          command.contains("WIFI_ON=") -> "WIFI_ON=1"
           command.contains("ifindex") -> "21"
           else -> ""
         }
@@ -477,6 +483,9 @@ class WifiDiagnosticUnitTest {
             "wlan0|/sys/devices/platform/soc/wlan/net/wlan0"
           command.contains("pgrep") -> "DEAD"
           command.endsWith("dev") -> "phy#0\n\tInterface wlan0\n\t\ttype $currentType"
+          command.contains("link show dev wlan0") ->
+            "12: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500 state UP mode DEFAULT"
+          command.contains("WIFI_ON=") -> "WIFI_ON=1"
           command.contains("ifindex") -> "12"
           else -> ""
         }
@@ -605,6 +614,7 @@ class WifiDiagnosticUnitTest {
           command.contains("dev wlan0 link") -> "Connected to aa:bb:cc:dd:ee:ff\n\tSSID: TestNet\n\tfreq: 5180"
           command.contains("dev wlan0 scan") -> "BSS aa:bb:cc:dd:ee:ff(on wlan0)\n\tfreq: 5180\nBSS 11:22:33:44:55:66(on wlan0)\n\tfreq: 2437"
           command.contains("link show dev wlan0") -> "10: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500 state UP"
+          command.contains("WIFI_ON=") -> "WIFI_ON=1\nWi-Fi is enabled"
           command.contains("phy phy0 info") || command.endsWith("phy") -> """
             Wiphy phy0
                 Supported interface modes:
@@ -671,11 +681,12 @@ class WifiDiagnosticUnitTest {
       sourceLabel = "jniLibs (nativeLibraryDir)",
       ldLibraryPath = ld,
     )
-    val cmd = "timeout 8 ${tool.formatInvocation("--test wlan0")}"
+    val cmd = tool.formatInvocation("--test \"wlan0\"", timeoutSeconds = 8)
     assertEquals(
-      "timeout 8 env LD_LIBRARY_PATH=\"/data/app/com.example/lib/arm64:/data/user/0/com.example/files/bin:\$LD_LIBRARY_PATH\" /data/app/com.example/lib/arm64/libaireplay-ng.so --test wlan0",
+      "export LD_LIBRARY_PATH=\"/data/app/com.example/lib/arm64:/data/user/0/com.example/files/bin:\$LD_LIBRARY_PATH\" && timeout 8 \"/data/app/com.example/lib/arm64/libaireplay-ng.so\" --test \"wlan0\"",
       cmd,
     )
+    assertFalse(cmd.contains("env LD_LIBRARY_PATH"))
 
     val linkerErr = """
       CANNOT LINK EXECUTABLE "/data/app/com.example/lib/arm64/libaireplay-ng.so": library "libnl-3.so" not found
@@ -711,7 +722,7 @@ class WifiDiagnosticUnitTest {
       isMonitorMode = true,
       iwTool = ToolLocation("iw", "/system/bin/iw", "/system/bin"),
     )
-    assertEquals(InjectionStatus.TIMEOUT_OR_ERROR, res.status)
+    assertEquals(InjectionStatus.LAUNCH_ERROR, res.status)
     assertTrue(res.summary.contains("libnl-3.so"))
   }
 
@@ -802,7 +813,7 @@ class WifiDiagnosticUnitTest {
 
     assertEquals(ModeTestOutcome.WORKS, apRes.outcome)
     assertTrue(apRes.details.contains("AP-ENABLED"))
-    assertTrue(executed.any { it.contains("LD_LIBRARY_PATH=") && it.contains("libhostapd.so -dd") })
+    assertTrue(executed.any { it.contains("export LD_LIBRARY_PATH=") && it.contains("libhostapd.so\" -dd") })
     assertTrue(executed.any { it.contains("pkill -INT") && it.contains("libhostapd") })
   }
 
@@ -851,5 +862,302 @@ class WifiDiagnosticUnitTest {
     assertEquals("/data/app/lib/arm64/libaircrack-ng.so", tools["aircrack-ng"]?.path)
     assertEquals("/data/user/0/app/files/bin/airmon-ng", tools["airmon-ng"]?.path)
     assertEquals(ld, tools["aircrack-ng"]?.ldLibraryPath)
+  }
+
+  @Test
+  fun `packetInjectionTester marks exit 127 and launch errors as LAUNCH_ERROR instead of chip block`() = runTest {
+    val resolver = object : BinaryExtractor {
+      override suspend fun resolveAireplay(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(
+          toolLocation = ToolLocation(
+            name = "aireplay-ng",
+            path = "/data/app/com.aistudio.wifimonitor.kqzmtw/lib/arm64/libaireplay-ng.so",
+            sourceLabel = "jniLibs (nativeLibraryDir)",
+            ldLibraryPath = "/data/app/com.aistudio.wifimonitor.kqzmtw/lib/arm64:/data/user/0/com.aistudio.wifimonitor.kqzmtw/files/bin",
+          ),
+          detailMessage = "OK",
+        )
+    }
+
+    val exit127Shell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
+        if (command.contains("libaireplay-ng.so")) {
+          ShellResult(command, "", "env: exec --test: No such file or directory", 127)
+        } else {
+          ShellResult(command, "", "", 0)
+        }
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation = ToolLocation(toolName, null, "")
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> = emptyMap()
+    }
+
+    val res127 = PacketInjectionTester(exit127Shell, resolver).runInjectionTest(
+      iface = "wlan0",
+      isMonitorMode = true,
+      iwTool = ToolLocation("iw", "/system/bin/iw", "/system/bin"),
+    )
+    assertEquals(InjectionStatus.LAUNCH_ERROR, res127.status)
+    assertEquals(127, res127.exitCode)
+    assertTrue(res127.summary.contains("Ошибка запуска утилиты"))
+    assertTrue(res127.summary.contains("exit=127"))
+    assertTrue(res127.summary.contains("No such file or directory"))
+    assertFalse(res127.summary.contains("заблокирована"))
+
+    val permDeniedShell = object : ShellExecutor by exit127Shell {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
+        if (command.contains("libaireplay-ng.so")) {
+          ShellResult(command, "", "sh: libaireplay-ng.so: Permission denied", 126)
+        } else {
+          ShellResult(command, "", "", 0)
+        }
+    }
+    val resPerm = PacketInjectionTester(permDeniedShell, resolver).runInjectionTest(
+      iface = "wlan0",
+      isMonitorMode = true,
+      iwTool = ToolLocation("iw", "/system/bin/iw", "/system/bin"),
+    )
+    assertEquals(InjectionStatus.LAUNCH_ERROR, resPerm.status)
+    assertTrue(resPerm.summary.contains("Permission denied"))
+  }
+
+  @Test
+  fun `viewModel step 5 shows Ошибка запуска утилиты and logs STDERR when aireplay exits 127`() = runTest {
+    var monitorActive = false
+    val fakeShell = object : ShellExecutor {
+      override suspend fun findTool(toolName: String): ToolLocation = when (toolName) {
+        "aireplay-ng" -> ToolLocation(toolName, null, "не найдено")
+        else -> ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+      }
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> =
+        RootExecutor.TARGET_TOOLS.associateWith { findTool(it) }
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult = when {
+        command == "id" -> ShellResult(command, "uid=0(root)", "", 0)
+        command.contains("uname -r") -> ShellResult(command, "Xiaomi Redmi Note 5\n4.4.302-PixelExperience", "", 0)
+        command.contains("/sys/class/net/*") ->
+          ShellResult(command, "IFACE|wlan0|1|/sys/devices/platform/soc/icnss/net/wlan0|icnss|up|18|DRIVER=icnss", "", 0)
+        command.contains("for p in /sys/module/wlan/parameters/con_mode") ->
+          ShellResult(command, "/sys/module/wlan/parameters/con_mode", "", 0)
+        command.contains("cat \"/sys/module/wlan/parameters/con_mode\"") -> ShellResult(command, "0", "", 0)
+        command.contains("echo 4 >") -> {
+          monitorActive = true
+          ShellResult(command, "", "", 0)
+        }
+        command.contains("set type monitor") -> {
+          monitorActive = true
+          ShellResult(command, "", "", 0)
+        }
+        command.endsWith("dev") ->
+          ShellResult(command, "phy#0\n\tInterface wlan0\n\t\ttype ${if (monitorActive) "monitor" else "managed"}", "", 0)
+        command.contains("phy phy0 info") || command.endsWith("phy") -> ShellResult(
+          command,
+          "Wiphy phy0\n\tSupported interface modes:\n\t\t* managed\n\t\t* monitor\n\tBand 1:\n\t\tFrequencies:\n\t\t\t* 2437 MHz [6]",
+          "",
+          0,
+        )
+        command.contains("link show dev wlan0") ->
+          ShellResult(command, "18: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500 state DOWN", "", 0)
+        command.contains("OPER=") -> ShellResult(command, "OPER=down\nFLAGS=0x1003\nIFIDX=18\nCON=4", "", 0)
+        command.contains("libaireplay-ng.so") ->
+          ShellResult(command, "", "sh: /data/app/.../libaireplay-ng.so: No such file or directory", 127)
+        else -> ShellResult(command, "", "", 0)
+      }
+    }
+
+    val extractor = object : BinaryExtractor {
+      override suspend fun resolveAireplay(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(
+          ToolLocation(
+            "aireplay-ng",
+            "/data/app/com.aistudio.wifimonitor.kqzmtw/lib/arm64/libaireplay-ng.so",
+            "jniLibs (nativeLibraryDir)",
+            "/data/app/com.aistudio.wifimonitor.kqzmtw/lib/arm64",
+          ),
+          "OK",
+        )
+    }
+
+    val vm = MonitorTesterViewModel(
+      shellExecutor = fakeShell,
+      binaryExtractor = extractor,
+      crashLogSink = NoOpCrashLogSink,
+      autoLoadHardwareOnInit = false,
+    )
+    vm.runFullDiagnostics()
+    advanceUntilIdle()
+
+    val step5 = vm.uiState.value.steps[4]
+    assertEquals(StepStatus.FAILED, step5.status)
+    assertEquals("Ошибка запуска утилиты", step5.statusLabel)
+    assertTrue(step5.detail.contains("exit=127"))
+    val injLog = vm.uiState.value.commandLogs.first { it.command.contains("libaireplay-ng.so") && !it.isPreExecutionNote }
+    assertEquals(127, injLog.exitCode)
+    assertTrue(injLog.stderr.contains("No such file or directory"))
+  }
+
+  @Test
+  fun `monitorModeController preserves initial con_mode and fails restore with step command exit and STDERR on verification error`() = runTest {
+    val executed = mutableListOf<String>()
+    val recordedJournal = mutableListOf<String>()
+    var conModeVal = "5"
+    var cleared = false
+
+    val fakeShell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult {
+        executed += command
+        return when {
+          command.contains("cat \"/sys/module/wlan/parameters/con_mode\"") ->
+            ShellResult(command, conModeVal, "", 0)
+          command.contains("echo 4 >") -> {
+            conModeVal = "4"
+            ShellResult(command, "", "", 0)
+          }
+          command.contains("echo 5 >") -> {
+            conModeVal = "5"
+            ShellResult(command, "", "", 0)
+          }
+          command.contains("for d in /sys/class/net/*") ->
+            ShellResult(command, "wlan0|/sys/devices/platform/soc/icnss/net/wlan0\nwlan1|\np2p0|", "", 0)
+          command.contains("pgrep") -> ShellResult(command, "DEAD", "", 0)
+          command.contains("link set dev p2p0 down") ->
+            ShellResult(command, "", "Cannot find device \"p2p0\"", 1)
+          command.contains("svc wifi enable") ->
+            ShellResult(command, "", "Error enabling Wi-Fi service", 2)
+          command.contains("WIFI_ON=") -> ShellResult(command, "WIFI_ON=0", "", 0)
+          command.endsWith("dev") -> ShellResult(command, "phy#0\n\tInterface wlan0\n\t\ttype managed", "", 0)
+          command.contains("link show dev wlan0") ->
+            ShellResult(command, "18: wlan0: <BROADCAST,MULTICAST> mtu 1500 state DOWN", "", 0)
+          command.contains("OPER=") -> ShellResult(command, "OPER=down\nFLAGS=0x1002\nIFIDX=18\nCON=$conModeVal", "", 0)
+          else -> ShellResult(command, "", "", 0)
+        }
+      }
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation =
+        ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> = emptyMap()
+    }
+
+    val sink = object : CrashSafeLogSink {
+      override suspend fun recordPendingStep(stepDescription: String) {
+        recordedJournal += stepDescription
+      }
+
+      override suspend fun markCascadeFinished() {
+        cleared = true
+      }
+
+      override suspend fun readUnfinishedJournal(): String? = recordedJournal.joinToString("\n").ifBlank { null }
+      override suspend fun clearJournal() {
+        recordedJournal.clear()
+      }
+    }
+
+    val iwTool = ToolLocation("iw", "/system/bin/iw", "/system/bin")
+    val ipTool = ToolLocation("ip", "/system/bin/ip", "/system/bin")
+    val controller = MonitorModeController(fakeShell, sink)
+
+    controller.enterMonitorMode(
+      iface = "wlan0",
+      iwTool = iwTool,
+      ipTool = ipTool,
+      conModePath = "/sys/module/wlan/parameters/con_mode",
+      previousIfIndex = 18,
+      stopActiveProcesses = {},
+    )
+    assertTrue(executed.any { it.contains("echo 4 >") })
+
+    val restoreRes = controller.restoreManagedMode(
+      iface = "wlan0",
+      iwTool = iwTool,
+      ipTool = ipTool,
+      conModePath = "/sys/module/wlan/parameters/con_mode",
+      stopActiveProcesses = {},
+    )
+
+    assertTrue(executed.any { it.contains("echo 5 >") })
+    assertTrue(executed.any { it.contains("link set dev wlan1 down") })
+    assertTrue(executed.any { it.contains("link set dev p2p0 down") })
+    assertFalse(restoreRes.success)
+    assertFalse(cleared)
+    assertNotNull(restoreRes.failureJournal)
+    val journal = restoreRes.failureJournal!!
+    assertTrue(journal.contains("Каскад [6/6]") || journal.contains("Каскад [2/6]"))
+    assertTrue(journal.contains("svc wifi enable"))
+    assertTrue(journal.contains("exit=2"))
+    assertTrue(journal.contains("Error enabling Wi-Fi service"))
+  }
+
+  @Test
+  fun `capabilityDetector sysfs script checks device uevent existence before reading`() = runTest {
+    val capturedCommands = mutableListOf<String>()
+    val fakeShell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult {
+        capturedCommands += command
+        return when {
+          command == "id" -> ShellResult(command, "uid=0(root)", "", 0)
+          command.contains("/sys/class/net/*") ->
+            ShellResult(command, "IFACE|wlan0|1|/sys/devices/platform/soc/icnss/net/wlan0|icnss|up|18|DRIVER=icnss", "", 0)
+          else -> ShellResult(command, "", "", 0)
+        }
+      }
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation =
+        ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> =
+        RootExecutor.TARGET_TOOLS.associateWith { findTool(it) }
+    }
+
+    CapabilityAndBandDetector(fakeShell, NoOpBinaryExtractor).inspect()
+    val sysfsCmd = capturedCommands.first { it.contains("/sys/class/net/*") }
+    assertTrue(sysfsCmd.contains("[ -f \"\$d/device/uevent\" ]"))
+    assertTrue(sysfsCmd.contains("[ -e \"\$d/device/driver\" ]"))
+    assertTrue(sysfsCmd.contains("[ -r \"\$d/operstate\" ]"))
   }
 }

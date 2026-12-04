@@ -42,6 +42,7 @@ data class DiagnosticStep(
   val title: String,
   val status: StepStatus = StepStatus.PENDING,
   val detail: String = "Ожидает запуска",
+  val statusLabel: String? = null,
 )
 
 data class WifiHardwareInfo(
@@ -93,6 +94,7 @@ data class CommandLogEntry(
   val stderr: String,
   val timedOut: Boolean,
   val isPreExecutionNote: Boolean = false,
+  val stepLabel: String? = null,
 )
 
 data class MonitorTesterUiState(
@@ -199,6 +201,8 @@ class MonitorTesterViewModel(
 
   private var diagnosticJob: Job? = null
   private var logSequence = 0L
+  @Volatile
+  private var activeStepContext: String? = null
   private val timeFormatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
   private val logger = object : DiagnosticLogger {
@@ -211,10 +215,11 @@ class MonitorTesterViewModel(
         stderr = "",
         timedOut = false,
         isPreExecutionNote = true,
+        stepLabel = activeStepContext,
       )
     }
 
-    override fun logAfter(result: ShellResult, summaryNote: String?) {
+    override fun logAfter(result: ShellResult, summaryNote: String?, stepLabel: String?) {
       val stdoutCombined = listOfNotNull(summaryNote, result.stdout.takeIf { it.isNotBlank() })
         .joinToString("\n")
       appendLog(
@@ -225,6 +230,7 @@ class MonitorTesterViewModel(
         stderr = result.stderr,
         timedOut = result.timedOut,
         isPreExecutionNote = false,
+        stepLabel = stepLabel ?: activeStepContext,
       )
     }
 
@@ -237,6 +243,7 @@ class MonitorTesterViewModel(
         stderr = "",
         timedOut = false,
         isPreExecutionNote = true,
+        stepLabel = activeStepContext,
       )
     }
   }
@@ -440,7 +447,12 @@ class MonitorTesterViewModel(
                   currentMode = restored.currentMode,
                   ifIndex = restored.currentIfIndex ?: st.hardware.ifIndex,
                 ),
-                lastRestoredMessage = "Матрица из ${order.size} режимов проверена. Интерфейс в ${restored.currentMode}.",
+                lastRestoredMessage = if (restored.success) {
+                  "Матрица из ${order.size} режимов проверена. Интерфейс в ${restored.currentMode}."
+                } else {
+                  restored.summary
+                },
+                unfinishedRecoveryJournal = if (restored.success) null else restored.failureJournal ?: st.unfinishedRecoveryJournal,
               )
             }
           }
@@ -632,6 +644,7 @@ class MonitorTesterViewModel(
             compatibilityLevel = CompatibilityLevel.INCOMPATIBLE,
             compatibilityWarningTitle = "Прошивка/ядро отклонили переход в Monitor Mode",
             compatibilityWarningReason = switchResult.reason,
+            unfinishedRecoveryJournal = switchResult.failureJournal ?: it.unfinishedRecoveryJournal,
           )
         }
         updateStep(
@@ -649,8 +662,9 @@ class MonitorTesterViewModel(
           DiagnosticStepId.PACKET_INJECTION,
           mapInjectionStatus(injCheck.status),
           injCheck.summary,
+          statusLabel = if (injCheck.status == InjectionStatus.LAUNCH_ERROR) "Ошибка запуска утилиты" else null,
         )
-        safeManagedRestorer.restoreManaged(
+        val rollback = safeManagedRestorer.restoreManaged(
           iface = iface,
           iwTool = iwTool,
           ipTool = ipTool,
@@ -658,6 +672,9 @@ class MonitorTesterViewModel(
           stopActiveProcesses = { monitorScanner.stop(logger) },
           logger = logger,
         )
+        if (!rollback.success && !rollback.failureJournal.isNullOrBlank()) {
+          _uiState.update { it.copy(unfinishedRecoveryJournal = rollback.failureJournal) }
+        }
         upsertModeResult(
           ModeTestResult(
             mode = WifiInterfaceMode.MONITOR,
@@ -696,10 +713,10 @@ class MonitorTesterViewModel(
     var totalCapturedFrames = 0
 
     if (tcpdumpTool?.isAvailable == true) {
-      val tcpCmd = "timeout 4 ${tcpdumpTool.formatInvocation("-l -n -e -v -i $iface -c 8")}"
+      val tcpCmd = tcpdumpTool.formatInvocation("-l -n -e -v -i $iface -c 8", timeoutSeconds = 4)
       logger.logBefore("Запуск тестового захвата tcpdump на $iface (CH $targetChannel, до 4 сек / 8 кадров)")
       val tcpRes = shellExecutor.executeRoot(tcpCmd, timeoutMs = 6_500L)
-      logger.logAfter(tcpRes)
+      logger.logAfter(tcpRes, stepLabel = "4. Захват 802.11 кадров")
 
       val parsedTcp = WifiHardwareParser.parseTcpdumpCapture(tcpRes.stdout, tcpRes.stderr)
       totalCapturedFrames = parsedTcp.capturedFrames
@@ -779,7 +796,12 @@ class MonitorTesterViewModel(
       targetChannel = targetChannel,
       logger = logger,
     )
-    updateStep(DiagnosticStepId.PACKET_INJECTION, mapInjectionStatus(injResult.status), injResult.summary)
+    updateStep(
+      DiagnosticStepId.PACKET_INJECTION,
+      mapInjectionStatus(injResult.status),
+      injResult.summary,
+      statusLabel = if (injResult.status == InjectionStatus.LAUNCH_ERROR) "Ошибка запуска утилиты" else null,
+    )
 
     val monitorOutcome = when {
       captureSuccess -> ModeTestOutcome.WORKS
@@ -799,6 +821,7 @@ class MonitorTesterViewModel(
             when (injResult.status) {
               InjectionStatus.WORKING -> "работает"
               InjectionStatus.BLOCKED_BY_DRIVER -> "заблокирована чипом (нужен USB OTG)"
+              InjectionStatus.LAUNCH_ERROR -> "ошибка запуска утилиты (exit=${injResult.exitCode ?: "?"})"
               InjectionStatus.NOT_FOUND -> "aireplay-ng отсутствует"
               else -> "ошибка/таймаут"
             },
@@ -813,12 +836,14 @@ class MonitorTesterViewModel(
         capturedFramesCount = totalCapturedFrames,
       ),
     )
+    activeStepContext = null
   }
 
   private fun mapInjectionStatus(status: InjectionStatus): StepStatus = when (status) {
     InjectionStatus.WORKING -> StepStatus.SUCCESS
     InjectionStatus.BLOCKED_BY_DRIVER,
     InjectionStatus.NOT_FOUND -> StepStatus.PARTIAL
+    InjectionStatus.LAUNCH_ERROR,
     InjectionStatus.NOT_IN_MONITOR,
     InjectionStatus.TIMEOUT_OR_ERROR -> StepStatus.FAILED
   }
@@ -878,6 +903,7 @@ class MonitorTesterViewModel(
               compatibilityLevel = CompatibilityLevel.INCOMPATIBLE,
               compatibilityWarningTitle = "Ядро/драйвер не перешли в Monitor Mode",
               compatibilityWarningReason = switchRes.reason,
+              unfinishedRecoveryJournal = switchRes.failureJournal ?: it.unfinishedRecoveryJournal,
             )
           }
           return@launch
@@ -917,7 +943,10 @@ class MonitorTesterViewModel(
     monitorScanner.toggleLockCurrentOrChannel(channel, viewModelScope)
 
   fun restoreManagedMode() {
-    if (modeController.isSwitchInProgress || _uiState.value.isRunningDiagnostics) return
+    if (modeController.isSwitchInProgress ||
+      _uiState.value.isRunningDiagnostics ||
+      _uiState.value.isRestoringManagedMode
+    ) return
     viewModelScope.launch {
       _uiState.update { it.copy(isRestoringManagedMode = true, lastRestoredMessage = null) }
       try {
@@ -939,6 +968,11 @@ class MonitorTesterViewModel(
               ifIndex = res.currentIfIndex ?: state.hardware.ifIndex,
             ),
             lastRestoredMessage = res.summary,
+            unfinishedRecoveryJournal = if (res.success) {
+              null
+            } else {
+              res.failureJournal ?: state.unfinishedRecoveryJournal
+            },
           )
         }
       } finally {
@@ -999,12 +1033,17 @@ class MonitorTesterViewModel(
       appendLine()
       appendLine("--- Журнал команд (${state.commandLogs.size}) ---")
       for (entry in state.commandLogs) {
+        val stepPrefix = entry.stepLabel?.let { "[$it] " }.orEmpty()
         if (entry.isPreExecutionNote) {
-          appendLine("[${entry.timestamp}] ${entry.command}")
+          appendLine("[${entry.timestamp}] $stepPrefix${entry.command}")
         } else {
-          appendLine("[${entry.timestamp}] $ ${entry.command} (exit=${entry.exitCode}, ${entry.durationMs}ms)")
+          appendLine("[${entry.timestamp}] $stepPrefix$ ${entry.command} (exit=${entry.exitCode}, ${entry.durationMs}ms)")
           if (entry.stdout.isNotBlank()) appendLine(entry.stdout)
-          if (entry.stderr.isNotBlank()) appendLine("STDERR: ${entry.stderr}")
+          if (entry.stderr.isNotBlank()) {
+            appendLine("STDERR: ${entry.stderr}")
+          } else if (entry.exitCode != 0 || entry.timedOut) {
+            appendLine("STDERR: (пусто)")
+          }
         }
       }
       if (state.rawDriverOutput.isNotBlank()) {
@@ -1065,6 +1104,7 @@ class MonitorTesterViewModel(
     stderr: String,
     timedOut: Boolean,
     isPreExecutionNote: Boolean,
+    stepLabel: String? = null,
   ) {
     val entry = CommandLogEntry(
       id = ++logSequence,
@@ -1076,17 +1116,27 @@ class MonitorTesterViewModel(
       stderr = stderr,
       timedOut = timedOut,
       isPreExecutionNote = isPreExecutionNote,
+      stepLabel = stepLabel,
     )
     _uiState.update { state ->
       state.copy(commandLogs = state.commandLogs + entry)
     }
   }
 
-  private fun updateStep(id: DiagnosticStepId, status: StepStatus, detail: String) {
+  private fun updateStep(
+    id: DiagnosticStepId,
+    status: StepStatus,
+    detail: String,
+    statusLabel: String? = null,
+  ) {
+    val matchingTitle = _uiState.value.steps.firstOrNull { it.id == id }?.title
+    if (status == StepStatus.RUNNING && matchingTitle != null) {
+      activeStepContext = matchingTitle
+    }
     _uiState.update { state ->
       state.copy(
         steps = state.steps.map { step ->
-          if (step.id == id) step.copy(status = status, detail = detail) else step
+          if (step.id == id) step.copy(status = status, detail = detail, statusLabel = statusLabel) else step
         },
       )
     }
@@ -1101,7 +1151,7 @@ class MonitorTesterViewModel(
             passedAnchor = true
             step
           } else if (passedAnchor) {
-            step.copy(status = StepStatus.FAILED, detail = reason)
+            step.copy(status = StepStatus.FAILED, detail = reason, statusLabel = null)
           } else {
             step
           }

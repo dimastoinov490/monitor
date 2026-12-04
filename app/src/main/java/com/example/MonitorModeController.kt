@@ -11,6 +11,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class ModeSwitchResult(
@@ -21,6 +22,7 @@ data class ModeSwitchResult(
   val previousIfIndex: Int?,
   val currentIfIndex: Int?,
   val reason: String,
+  val failureJournal: String? = null,
 )
 
 data class RestoreManagedResult(
@@ -28,11 +30,13 @@ data class RestoreManagedResult(
   val currentMode: String,
   val currentIfIndex: Int?,
   val summary: String,
+  val failureJournal: String? = null,
 )
 
 /**
  * Синхронный журнал опасных этапов с принудительным flush + fsync на диск,
- * чтобы при внезапной перезагрузке/kernel panic в приложении оставался точный след последнего шага.
+ * чтобы при внезапной перезагрузке/kernel panic/сбое шага в приложении оставался точный след:
+ * номер шага, выполненная команда, код exit и текст STDERR.
  */
 interface CrashSafeLogSink {
   suspend fun recordPendingStep(stepDescription: String)
@@ -92,9 +96,11 @@ class FileCrashLogSink(context: Context) : CrashSafeLogSink {
 /**
  * Контроллер надёжного и поэтапного переключения между Managed и Monitor Mode.
  * - Блокирует повторные и параллельные переключения с помощью Mutex + AtomicBoolean.
- * - Перед каждой потенциально опасной командой драйвера (con_mode / down / iw set) сбрасывает шаг на диск (fsync).
- * - Возврат в Managed Mode выполняется строго в 6 каскадных шагах с паузами стабилизации,
- *   исключая kernel panic на Qualcomm (icnss / qcacld с con_mode) и корректно работая на чистом cfg80211.
+ * - Сохраняет исходное значение `con_mode` до входа в Monitor Mode (по умолчанию `0`).
+ * - Перед каждой потенциально опасной командой драйвера (con_mode / down / iw set) сбрасывает шаг и команду на диск (fsync).
+ * - При любой ошибке команды фиксирует в журнале номер шага, команду, код exit и текст STDERR.
+ * - Возврат в Managed Mode выполняется строго в 6 каскадных шагах с паузами стабилизации (900 мс после DOWN,
+ *   900 мс после con_mode, 700 мс при перезапуске Android Wi-Fi стека) и финальной проверкой `managed` + `UP` + Wi-Fi стека.
  */
 class MonitorModeController(
   private val shellExecutor: ShellExecutor,
@@ -102,6 +108,7 @@ class MonitorModeController(
 ) {
   private val switchMutex = Mutex()
   private val isSwitching = AtomicBoolean(false)
+  private val savedConModeValues = ConcurrentHashMap<String, String>()
 
   val isSwitchInProgress: Boolean
     get() = isSwitching.get() || switchMutex.isLocked
@@ -123,51 +130,84 @@ class MonitorModeController(
       return busyMonitorResult(previousIfIndex)
     }
 
+    var lastStepLabel = "Вход в Monitor Mode [1/5]"
+    var lastCommand = "—"
+    var lastErrorResult: ShellResult? = null
+
     try {
       crashLogSink.clearJournal()
-      val result = withTimeoutOrNull(22_000L) {
+      val result = withTimeoutOrNull(25_000L) {
         // 1. Остановка активных захватов и процессов
-        logAndSync("Вход в Monitor Mode [1/5]: остановка tcpdump/aireplay-ng/hostapd на $iface", logger)
+        lastStepLabel = "Вход в Monitor Mode [1/5]"
+        logAndSync("$lastStepLabel: остановка tcpdump/aireplay-ng/hostapd на $iface", logger)
         stopActiveProcesses()
-        terminateAllWirelessChildProcesses(iface, logger)
+        terminateAllWirelessChildProcesses(iface, lastStepLabel, logger)
         delay(300L)
 
         // 2. Отключение Android Wi-Fi стека
-        logAndSync("Вход в Monitor Mode [2/5]: отключение Android Wi-Fi стека (svc wifi disable)", logger)
-        val svcOff = shellExecutor.executeRoot("svc wifi disable", timeoutMs = 4_000L)
-        logger?.logAfter(svcOff)
+        lastStepLabel = "Вход в Monitor Mode [2/5]"
+        lastCommand = "svc wifi disable"
+        logAndSync("$lastStepLabel: отключение Android Wi-Fi стека ($lastCommand)", logger)
+        val svcOff = shellExecutor.executeRoot(lastCommand, timeoutMs = 4_000L)
+        logger?.logAfter(svcOff, stepLabel = lastStepLabel)
+        if (!svcOff.isSuccess) {
+          lastErrorResult = svcOff
+          recordCommandError(lastStepLabel, svcOff)
+        }
         shellExecutor.executeRoot("cmd wifi set-wifi-enabled disabled 2>/dev/null || true", timeoutMs = 3_000L)
         delay(350L)
 
         // 3. Перевод интерфейса в DOWN
-        logAndSync("Вход в Monitor Mode [3/5]: перевод интерфейса $iface в DOWN", logger)
+        lastStepLabel = "Вход в Monitor Mode [3/5]"
         val downCmd = if (ipTool?.isAvailable == true) {
           ipTool.formatInvocation("link set dev $iface down")
         } else {
           "ifconfig $iface down"
         }
+        lastCommand = downCmd
+        logAndSync("$lastStepLabel: перевод интерфейса $iface в DOWN ($downCmd)", logger)
         val downRes = shellExecutor.executeRoot(downCmd, timeoutMs = 4_000L)
-        logger?.logAfter(downRes)
+        logger?.logAfter(downRes, stepLabel = lastStepLabel)
+        if (!downRes.isSuccess) {
+          lastErrorResult = downRes
+          recordCommandError(lastStepLabel, downRes)
+        }
         delay(350L)
 
-        // 4. Адаптивное переключение в Monitor Mode (sysfs con_mode при наличии + iw set type monitor)
+        // 4. Сохранение исходного con_mode и адаптивное переключение в Monitor Mode
+        lastStepLabel = "Вход в Monitor Mode [4/5]"
         var switchError = ""
         if (!conModePath.isNullOrBlank()) {
-          logAndSync("Вход в Monitor Mode [4/5]: запись 4 в $conModePath", logger)
-          val conRes = shellExecutor.executeRoot("echo 4 > \"$conModePath\"", timeoutMs = 3_000L)
-          logger?.logAfter(conRes)
-          if (!conRes.isSuccess && conRes.stderr.isNotBlank()) {
-            switchError = conRes.stderr
+          val readInitialRes = shellExecutor.executeRoot("cat \"$conModePath\" 2>/dev/null", timeoutMs = 2_000L)
+          val initialVal = readInitialRes.stdout.trim()
+          if (initialVal.isNotEmpty() && initialVal != "4" && initialVal.all { it.isDigit() }) {
+            savedConModeValues[conModePath] = initialVal
+          } else {
+            savedConModeValues.putIfAbsent(conModePath, "0")
+          }
+
+          val conCmd = "echo 4 > \"$conModePath\""
+          lastCommand = conCmd
+          logAndSync("$lastStepLabel: запись 4 в $conModePath ($conCmd)", logger)
+          val conRes = shellExecutor.executeRoot(conCmd, timeoutMs = 3_000L)
+          logger?.logAfter(conRes, stepLabel = lastStepLabel)
+          if (!conRes.isSuccess) {
+            lastErrorResult = conRes
+            recordCommandError(lastStepLabel, conRes)
+            if (conRes.stderr.isNotBlank()) switchError = conRes.stderr
           }
           delay(450L)
         }
 
         if (iwTool?.isAvailable == true) {
           val iwCmd = iwTool.formatInvocation("dev $iface set type monitor")
-          logAndSync("Вход в Monitor Mode [4/5]: переключение через $iwCmd", logger)
+          lastCommand = iwCmd
+          logAndSync("$lastStepLabel: переключение через $iwCmd", logger)
           val iwRes = shellExecutor.executeRoot(iwCmd, timeoutMs = 4_000L)
-          logger?.logAfter(iwRes)
+          logger?.logAfter(iwRes, stepLabel = lastStepLabel)
           if (!iwRes.isSuccess) {
+            lastErrorResult = iwRes
+            recordCommandError(lastStepLabel, iwRes)
             val err = iwRes.stderr.ifBlank { iwRes.stdout }
             if (err.isNotBlank()) switchError = err
           }
@@ -175,14 +215,20 @@ class MonitorModeController(
         }
 
         // 5. Поднятие интерфейса (UP) и ожидание стабилизации
-        logAndSync("Вход в Monitor Mode [5/5]: поднятие $iface (UP) и проверка состояния", logger)
+        lastStepLabel = "Вход в Monitor Mode [5/5]"
         val upCmd = if (ipTool?.isAvailable == true) {
           ipTool.formatInvocation("link set dev $iface up")
         } else {
           "ifconfig $iface up"
         }
+        lastCommand = upCmd
+        logAndSync("$lastStepLabel: поднятие $iface (UP) и проверка состояния ($upCmd)", logger)
         val upRes = shellExecutor.executeRoot(upCmd, timeoutMs = 4_000L)
-        logger?.logAfter(upRes)
+        logger?.logAfter(upRes, stepLabel = lastStepLabel)
+        if (!upRes.isSuccess) {
+          lastErrorResult = upRes
+          recordCommandError(lastStepLabel, upRes)
+        }
         delay(800L)
 
         val iwDevAfter = if (iwTool?.isAvailable == true) {
@@ -190,7 +236,7 @@ class MonitorModeController(
         } else {
           null
         }
-        if (iwDevAfter != null) logger?.logAfter(iwDevAfter)
+        if (iwDevAfter != null) logger?.logAfter(iwDevAfter, stepLabel = lastStepLabel)
 
         val parsedDevs = WifiHardwareParser.parseIwDev(iwDevAfter?.stdout.orEmpty())
         val ifaceAfter = parsedDevs.firstOrNull { it.name == iface }
@@ -201,13 +247,13 @@ class MonitorModeController(
           "ifconfig $iface"
         }
         val ipLinkAfter = shellExecutor.executeRoot(ipLinkCmd, timeoutMs = 3_500L)
-        logger?.logAfter(ipLinkAfter)
+        logger?.logAfter(ipLinkAfter, stepLabel = lastStepLabel)
 
         val sysfsProbe = shellExecutor.executeRoot(
-          "echo \"OPER=$(cat /sys/class/net/$iface/operstate 2>/dev/null)\"; " +
-            "echo \"FLAGS=$(cat /sys/class/net/$iface/flags 2>/dev/null)\"; " +
-            "echo \"IFIDX=$(cat /sys/class/net/$iface/ifindex 2>/dev/null)\"" +
-            if (!conModePath.isNullOrBlank()) "; echo \"CON=$(cat \"$conModePath\" 2>/dev/null)\"" else "",
+          "echo \"OPER=$([ -r /sys/class/net/$iface/operstate ] && cat /sys/class/net/$iface/operstate 2>/dev/null)\"; " +
+            "echo \"FLAGS=$([ -r /sys/class/net/$iface/flags ] && cat /sys/class/net/$iface/flags 2>/dev/null)\"; " +
+            "echo \"IFIDX=$([ -r /sys/class/net/$iface/ifindex ] && cat /sys/class/net/$iface/ifindex 2>/dev/null)\"" +
+            if (!conModePath.isNullOrBlank()) "; echo \"CON=$([ -r \"$conModePath\" ] && cat \"$conModePath\" 2>/dev/null)\"" else "",
           timeoutMs = 3_000L,
         )
         val operState = extractTagValue(sysfsProbe.stdout, "OPER")
@@ -241,7 +287,21 @@ class MonitorModeController(
             "Не удалось закрепить $iface в monitor mode (текущий режим: ${ifaceAfter?.type ?: "неизвестно"})"
         }
 
-        crashLogSink.markCascadeFinished()
+        val failureJournal = if (success) {
+          crashLogSink.markCascadeFinished()
+          null
+        } else {
+          val errRes = lastErrorResult
+          crashLogSink.recordPendingStep(
+            buildFailureJournalLine(
+              stepLabel = lastStepLabel,
+              command = errRes?.command ?: lastCommand,
+              exitCode = errRes?.exitCode ?: 1,
+              stderr = errRes?.stderr?.ifBlank { reason } ?: reason,
+            ),
+          )
+          crashLogSink.readUnfinishedJournal()
+        }
 
         ModeSwitchResult(
           success = success,
@@ -251,21 +311,31 @@ class MonitorModeController(
           previousIfIndex = previousIfIndex,
           currentIfIndex = currentIfIndex,
           reason = reason,
+          failureJournal = failureJournal,
         )
       }
 
-      if (result == null) {
-        crashLogSink.markCascadeFinished()
-      }
+      if (result != null) return result
 
-      return result ?: ModeSwitchResult(
+      val timeoutMsg = "Таймаут переключения $iface в Monitor Mode (25 сек)."
+      crashLogSink.recordPendingStep(
+        buildFailureJournalLine(
+          stepLabel = lastStepLabel,
+          command = lastCommand,
+          exitCode = 124,
+          stderr = timeoutMsg,
+        ),
+      )
+      val journal = crashLogSink.readUnfinishedJournal()
+      return ModeSwitchResult(
         success = false,
         isMonitorMode = false,
         reportedType = null,
         linkStatus = InterfaceLinkStatus(false, "timeout", false, false),
         previousIfIndex = previousIfIndex,
         currentIfIndex = previousIfIndex,
-        reason = "Таймаут переключения $iface в Monitor Mode (22 сек).",
+        reason = timeoutMsg,
+        failureJournal = journal,
       )
     } finally {
       switchMutex.unlock()
@@ -275,12 +345,13 @@ class MonitorModeController(
 
   /**
    * Надёжный 6-шаговый каскадный возврат в Managed Mode без kernel panic / перезагрузки:
-   * 1) Остановить фоновые сканеры каналов и дочерние процессы (tcpdump, aireplay-ng, hostapd) — SIGINT, пауза 300 мс, SIGKILL остатков и проверка отсутствия процессов.
-   * 2) Перевести все затронутые беспроводные интерфейсы (основной wlan0 и вторичные wlan1/p2p0) в состояние DOWN + пауза 400 мс.
-   * 3) Если интерфейс в monitor, мягко выполнить iw dev <iface> set type managed + пауза 400 мс.
-   * 4) Если присутствует sysfs con_mode, записать 0 и выдержать паузу стабилизации 900 мс.
+   * 1) Остановить фоновые сканеры каналов и дочерние процессы (tcpdump, aireplay-ng, hostapd) — SIGINT, пауза 300 мс, SIGKILL остатков.
+   * 2) Перевести все затронутые беспроводные интерфейсы (wlan1, p2p0, wlan0 и др.) в состояние DOWN + пауза 900 мс (для icnss на ядре 4.4).
+   * 3) Если интерфейс не в managed, переключить iw dev <iface> set type managed + пауза 400 мс.
+   * 4) Вернуть sysfs con_mode в исходное значение (сохранённое до входа в monitor, по умолчанию 0) + пауза стабилизации 900 мс.
    * 5) Убедиться, что интерфейс появился в iw dev как managed, очистить адреса и поднять UP + пауза 500 мс.
-   * 6) Только после полной стабилизации включить Wi-Fi стек Android (svc wifi enable / cmd wifi).
+   * 6) Перезапустить Android Wi-Fi стек (svc wifi disable -> пауза 700 мс -> svc wifi enable -> пауза 700 мс) и проверить
+   *    финальные условия: type=managed, флаг UP, Android Wi-Fi стек включён.
    */
   suspend fun restoreManagedMode(
     iface: String,
@@ -289,6 +360,7 @@ class MonitorModeController(
     conModePath: String?,
     stopActiveProcesses: suspend () -> Unit,
     logger: DiagnosticLogger? = null,
+    preSwitchCleanup: (suspend () -> Unit)? = null,
   ): RestoreManagedResult {
     if (!isSwitching.compareAndSet(false, true)) {
       return busyRestoreResult()
@@ -298,35 +370,48 @@ class MonitorModeController(
       return busyRestoreResult()
     }
 
+    var lastStepLabel = "Каскад [1/6]"
+    var lastCommand = "—"
+    var lastErrorResult: ShellResult? = null
+
     try {
       crashLogSink.clearJournal()
-      val result = withTimeoutOrNull(30_000L) {
+      val result = withTimeoutOrNull(35_000L) {
         // Шаг 1: Остановка сканера каналов и всех дочерних процессов захвата/инъекции/AP
+        lastStepLabel = "Каскад [1/6]"
         logAndSync(
-          "Каскад [1/6]: Остановка фонового сканера и процессов (tcpdump, aireplay-ng, hostapd) — SIGINT, 300 мс, SIGKILL",
+          "$lastStepLabel: Остановка фонового сканера и процессов (tcpdump, aireplay-ng, hostapd) — SIGINT, 300 мс, SIGKILL",
           logger,
         )
         stopActiveProcesses()
-        terminateAllWirelessChildProcesses(iface, logger)
+        preSwitchCleanup?.invoke()
+        terminateAllWirelessChildProcesses(iface, lastStepLabel, logger)
 
-        // Шаг 2: Перевести все затронутые беспроводные интерфейсы в состояние DOWN + 400 мс
+        // Шаг 2: Перевод wlan0 и вспомогательных интерфейсов (wlan1, p2p0) в DOWN + пауза 900 мс для icnss
+        lastStepLabel = "Каскад [2/6]"
+        val affectedIfaces = discoverAffectedWirelessInterfaces(primaryIface = iface)
         logAndSync(
-          "Каскад [2/6]: Перевод $iface и вторичных Wi-Fi интерфейсов в DOWN (пауза 400 мс)",
+          "$lastStepLabel: Перевод ${affectedIfaces.joinToString(", ")} в DOWN (пауза 900 мс для освобождения драйвера icnss)",
           logger,
         )
-        val affectedIfaces = discoverAffectedWirelessInterfaces(primaryIface = iface)
         for (targetDev in affectedIfaces) {
           val downCmd = if (ipTool?.isAvailable == true) {
             ipTool.formatInvocation("link set dev $targetDev down")
           } else {
             "ifconfig $targetDev down"
           }
+          lastCommand = downCmd
           val downRes = shellExecutor.executeRoot(downCmd, timeoutMs = 3_500L)
-          logger?.logAfter(downRes, summaryNote = "DOWN: $targetDev")
+          logger?.logAfter(downRes, summaryNote = "DOWN: $targetDev", stepLabel = lastStepLabel)
+          if (!downRes.isSuccess) {
+            lastErrorResult = downRes
+            recordCommandError(lastStepLabel, downRes)
+          }
         }
-        delay(400L)
+        delay(900L)
 
-        // Шаг 3: Если интерфейс не в managed (monitor, AP, IBSS и т.д.), мягко переключить тип на managed + 400 мс
+        // Шаг 3: Если интерфейс не в managed, мягкое переключение типа на managed через iw + 400 мс
+        lastStepLabel = "Каскад [3/6]"
         val iwBeforeRes = if (iwTool?.isAvailable == true) {
           shellExecutor.executeRoot(iwTool.formatInvocation("dev"), timeoutMs = 3_500L)
         } else {
@@ -338,103 +423,241 @@ class MonitorModeController(
 
         if (iwTool?.isAvailable == true && needsManagedSwitch) {
           val setManagedCmd = iwTool.formatInvocation("dev $iface set type managed")
+          lastCommand = setManagedCmd
           logAndSync(
-            "Каскад [3/6]: Мягкое переключение $iface в тип managed ($setManagedCmd, пауза 400 мс)",
+            "$lastStepLabel: Переключение $iface в тип managed ($setManagedCmd, пауза 400 мс)",
             logger,
           )
           val managedRes = shellExecutor.executeRoot(setManagedCmd, timeoutMs = 4_000L)
           logger?.logAfter(
             managedRes,
             summaryNote = if (!managedRes.isSuccess) {
-              "Некритичный отказ iw set type managed (драйвер сбрасывается через sysfs)"
+              "Некритичный отказ iw set type managed перед сбросом con_mode"
             } else null,
+            stepLabel = lastStepLabel,
           )
+          if (!managedRes.isSuccess) {
+            lastErrorResult = managedRes
+            recordCommandError(lastStepLabel, managedRes)
+          }
           delay(400L)
         } else {
-          logAndSync("Каскад [3/6]: Интерфейс $iface уже имеет тип ${currentReportedType ?: "managed"} — мягкий пропуск (пауза 400 мс)", logger)
+          logAndSync("$lastStepLabel: Интерфейс $iface уже имеет тип ${currentReportedType ?: "managed"} — пропуск (пауза 400 мс)", logger)
           delay(400L)
         }
 
-        // Шаг 4: Сброс sysfs con_mode=0 (при наличии) + пауза стабилизации 900 мс
+        // Шаг 4: Возврат sysfs con_mode в исходное значение (сохранённое до monitor, по умолчанию 0) + пауза 900 мс
+        lastStepLabel = "Каскад [4/6]"
         val effectiveConModePath = resolveConModeForReset(iface, conModePath)
         if (!effectiveConModePath.isNullOrBlank()) {
+          val targetConValue = savedConModeValues[effectiveConModePath]?.takeIf { it != "4" } ?: "0"
+          val conCmd = "echo $targetConValue > \"$effectiveConModePath\""
+          lastCommand = conCmd
           logAndSync(
-            "Каскад [4/6]: Запись 0 в $effectiveConModePath и ожидание пересоздания netdev (900 мс)",
+            "$lastStepLabel: Возврат $effectiveConModePath=$targetConValue ($conCmd) и стабилизация netdev (900 мс)",
             logger,
           )
-          val conResetRes = shellExecutor.executeRoot("echo 0 > \"$effectiveConModePath\"", timeoutMs = 4_000L)
-          logger?.logAfter(conResetRes)
+          val conResetRes = shellExecutor.executeRoot(conCmd, timeoutMs = 4_000L)
+          logger?.logAfter(conResetRes, stepLabel = lastStepLabel)
+          if (!conResetRes.isSuccess) {
+            lastErrorResult = conResetRes
+            recordCommandError(lastStepLabel, conResetRes)
+          }
           delay(900L)
         } else {
-          logAndSync("Каскад [4/6]: sysfs con_mode отсутствует — пропуск (стандартный cfg80211)", logger)
+          logAndSync("$lastStepLabel: sysfs con_mode отсутствует — пропуск (стандартный cfg80211)", logger)
         }
 
-        // Шаг 5: Убедиться, что интерфейс появился в iw dev как managed, и поднять его (UP) + 500 мс
+        // Шаг 5: Повторная проверка managed через iw dev (и при необходимости переключение) + поднятие UP + 500 мс
+        lastStepLabel = "Каскад [5/6]"
         logAndSync(
-          "Каскад [5/6]: Проверка $iface в iw dev (managed) и поднятие интерфейса UP (пауза 500 мс)",
+          "$lastStepLabel: Проверка $iface в iw dev (managed) и поднятие интерфейса UP (пауза 500 мс)",
           logger,
         )
-        var verifiedMode = verifyManagedAppearanceInIwDev(iface, iwTool, logger)
+        var verifiedMode = verifyManagedAppearanceInIwDev(iface, iwTool, lastStepLabel, logger)
+        if (iwTool?.isAvailable == true && !verifiedMode.equals("managed", ignoreCase = true)) {
+          val retryManagedCmd = iwTool.formatInvocation("dev $iface set type managed")
+          lastCommand = retryManagedCmd
+          val retryRes = shellExecutor.executeRoot(retryManagedCmd, timeoutMs = 3_500L)
+          logger?.logAfter(retryRes, summaryNote = "Повторный iw set type managed после con_mode", stepLabel = lastStepLabel)
+          if (!retryRes.isSuccess) {
+            lastErrorResult = retryRes
+            recordCommandError(lastStepLabel, retryRes)
+          }
+          delay(300L)
+          verifiedMode = verifyManagedAppearanceInIwDev(iface, iwTool, lastStepLabel, logger)
+        }
+
         if (ipTool?.isAvailable == true) {
           val flushRes = shellExecutor.executeRoot(
             ipTool.formatInvocation("addr flush dev $iface 2>/dev/null || true"),
             timeoutMs = 3_000L,
           )
-          logger?.logAfter(flushRes)
-          val upRes = shellExecutor.executeRoot(
-            ipTool.formatInvocation("link set dev $iface up"),
-            timeoutMs = 4_000L,
-          )
-          logger?.logAfter(upRes)
+          logger?.logAfter(flushRes, stepLabel = lastStepLabel)
+          val upCmd = ipTool.formatInvocation("link set dev $iface up")
+          lastCommand = upCmd
+          val upRes = shellExecutor.executeRoot(upCmd, timeoutMs = 4_000L)
+          logger?.logAfter(upRes, stepLabel = lastStepLabel)
+          if (!upRes.isSuccess) {
+            lastErrorResult = upRes
+            recordCommandError(lastStepLabel, upRes)
+          }
         } else {
-          val upRes = shellExecutor.executeRoot("ifconfig $iface up", timeoutMs = 4_000L)
-          logger?.logAfter(upRes)
+          val upCmd = "ifconfig $iface up"
+          lastCommand = upCmd
+          val upRes = shellExecutor.executeRoot(upCmd, timeoutMs = 4_000L)
+          logger?.logAfter(upRes, stepLabel = lastStepLabel)
+          if (!upRes.isSuccess) {
+            lastErrorResult = upRes
+            recordCommandError(lastStepLabel, upRes)
+          }
         }
         delay(500L)
 
-        // Шаг 6: Включение системного Wi-Fi стека Android только после полной стабилизации драйвера
+        // Шаг 6: Перезапуск Android Wi-Fi стека (svc wifi disable -> пауза 700 мс -> svc wifi enable) + финальная проверка
+        lastStepLabel = "Каскад [6/6]"
+        lastCommand = "svc wifi disable && sleep 0.7 && svc wifi enable"
         logAndSync(
-          "Каскад [6/6]: Включение системного Wi-Fi стека Android (svc wifi enable / cmd wifi)",
+          "$lastStepLabel: Перезапуск Android Wi-Fi стека (svc wifi disable, пауза 700 мс, svc wifi enable)",
           logger,
         )
-        val svcOn = shellExecutor.executeRoot("svc wifi enable", timeoutMs = 4_500L)
-        logger?.logAfter(svcOn)
-        val cmdOn = shellExecutor.executeRoot("cmd wifi set-wifi-enabled enabled 2>/dev/null || true", timeoutMs = 3_500L)
-        logger?.logAfter(cmdOn)
+        val svcOff = shellExecutor.executeRoot("svc wifi disable", timeoutMs = 4_000L)
+        logger?.logAfter(svcOff, stepLabel = lastStepLabel)
+        shellExecutor.executeRoot("cmd wifi set-wifi-enabled disabled 2>/dev/null || true", timeoutMs = 2_500L)
         delay(700L)
 
-        if (iwTool?.isAvailable == true) {
-          val finalIw = shellExecutor.executeRoot(iwTool.formatInvocation("dev"), timeoutMs = 3_500L)
-          logger?.logAfter(finalIw)
-          val parsedFinal = WifiHardwareParser.parseIwDev(finalIw.stdout)
-          verifiedMode = parsedFinal.firstOrNull { it.name == iface }?.type ?: verifiedMode
+        lastCommand = "svc wifi enable"
+        val svcOn = shellExecutor.executeRoot("svc wifi enable", timeoutMs = 4_500L)
+        logger?.logAfter(svcOn, stepLabel = lastStepLabel)
+        if (!svcOn.isSuccess) {
+          lastErrorResult = svcOn
+          recordCommandError(lastStepLabel, svcOn)
+        }
+        val cmdOn = shellExecutor.executeRoot("cmd wifi set-wifi-enabled enabled 2>/dev/null || true", timeoutMs = 3_500L)
+        logger?.logAfter(cmdOn, stepLabel = lastStepLabel)
+        delay(700L)
+
+        // Финальная верификация: type == managed, флаг UP, Android Wi-Fi стек включён
+        var isManagedConfirmed = iwTool?.isAvailable != true
+        var isUpConfirmed = false
+        var isWifiStackEnabled = false
+        var finalIfIndex: Int? = null
+
+        for (verifyAttempt in 0..2) {
+          if (iwTool?.isAvailable == true) {
+            val finalIw = shellExecutor.executeRoot(iwTool.formatInvocation("dev"), timeoutMs = 3_500L)
+            if (verifyAttempt == 0) logger?.logAfter(finalIw, stepLabel = lastStepLabel)
+            val parsedFinal = WifiHardwareParser.parseIwDev(finalIw.stdout)
+            val matchedType = parsedFinal.firstOrNull { it.name == iface }?.type
+            if (!matchedType.isNullOrBlank()) {
+              verifiedMode = matchedType
+            }
+            isManagedConfirmed = verifiedMode.equals("managed", ignoreCase = true)
+          }
+
+          val ipLinkCheckCmd = if (ipTool?.isAvailable == true) {
+            ipTool.formatInvocation("link show dev $iface")
+          } else {
+            "ifconfig $iface"
+          }
+          val ipLinkAfter = shellExecutor.executeRoot(ipLinkCheckCmd, timeoutMs = 3_000L)
+          if (verifyAttempt == 0) logger?.logAfter(ipLinkAfter, stepLabel = lastStepLabel)
+
+          val sysfsCheck = shellExecutor.executeRoot(
+            "echo \"OPER=$([ -r /sys/class/net/$iface/operstate ] && cat /sys/class/net/$iface/operstate 2>/dev/null)\"; " +
+              "echo \"FLAGS=$([ -r /sys/class/net/$iface/flags ] && cat /sys/class/net/$iface/flags 2>/dev/null)\"; " +
+              "echo \"IFIDX=$([ -r /sys/class/net/$iface/ifindex ] && cat /sys/class/net/$iface/ifindex 2>/dev/null)\"",
+            timeoutMs = 2_000L,
+          )
+          val operState = extractTagValue(sysfsCheck.stdout, "OPER")
+          val flagsHex = extractTagValue(sysfsCheck.stdout, "FLAGS")
+          finalIfIndex = extractTagValue(sysfsCheck.stdout, "IFIDX")?.toIntOrNull() ?: finalIfIndex
+
+          isUpConfirmed = WifiHardwareParser.evaluateInterfaceLinkStatus(
+            ipLinkOutput = ipLinkAfter.stdout,
+            operState = operState,
+            sysfsFlagsHex = flagsHex,
+          ).hasUpFlag
+
+          val wifiProbe = shellExecutor.executeRoot(
+            "echo \"WIFI_ON=$(settings get global wifi_on 2>/dev/null)\"; " +
+              "cmd wifi status 2>/dev/null | head -n 3 || true",
+            timeoutMs = 2_500L,
+          )
+          if (verifyAttempt == 0) logger?.logAfter(wifiProbe, stepLabel = lastStepLabel)
+          isWifiStackEnabled = evaluateWifiStackEnabled(
+            wifiProbeStdout = wifiProbe.stdout,
+            svcWifiEnableSucceeded = svcOn.isSuccess || cmdOn.isSuccess,
+          )
+
+          if (isManagedConfirmed && isUpConfirmed && isWifiStackEnabled) {
+            break
+          }
+          if (verifyAttempt < 2) {
+            delay(450L)
+          }
         }
 
-        val finalIfIndex = shellExecutor.executeRoot(
-          "cat /sys/class/net/$iface/ifindex 2>/dev/null",
-          timeoutMs = 2_000L,
-        ).stdout.trim().toIntOrNull()
+        val allVerified = isManagedConfirmed && isUpConfirmed && isWifiStackEnabled
+        val summary = if (allVerified) {
+          "Интерфейс $iface безопасно возвращён в режим $verifiedMode (UP), Wi-Fi стек Android включён."
+        } else {
+          val missingChecks = buildList {
+            if (!isManagedConfirmed) add("тип=$verifiedMode (ожидался managed)")
+            if (!isUpConfirmed) add("интерфейс $iface не в UP")
+            if (!isWifiStackEnabled) add("Wi-Fi стек Android не подтверждён включённым")
+          }.joinToString("; ")
+          "Возврат $iface в managed выполнен не полностью: $missingChecks."
+        }
 
-        crashLogSink.markCascadeFinished()
-        logger?.logNote("Каскад завершён: $iface в режиме $verifiedMode (ifindex=${finalIfIndex ?: "—"}), Wi-Fi стек активен")
+        val failureJournal = if (allVerified) {
+          crashLogSink.markCascadeFinished()
+          logger?.logNote("Каскад завершён: $iface в режиме $verifiedMode (UP, ifindex=${finalIfIndex ?: "—"}), Wi-Fi стек включён")
+          null
+        } else {
+          val errRes = lastErrorResult
+          val errCmd = errRes?.command ?: lastCommand
+          val errExit = errRes?.exitCode ?: 1
+          val errText = errRes?.stderr?.ifBlank { summary } ?: summary
+          crashLogSink.recordPendingStep(
+            buildFailureJournalLine(
+              stepLabel = lastStepLabel,
+              command = errCmd,
+              exitCode = errExit,
+              stderr = errText,
+            ),
+          )
+          logger?.logNote("$lastStepLabel завершён с ошибкой: $summary", isError = true)
+          crashLogSink.readUnfinishedJournal()
+        }
 
         RestoreManagedResult(
-          success = true,
+          success = allVerified,
           currentMode = verifiedMode,
           currentIfIndex = finalIfIndex,
-          summary = "Интерфейс $iface безопасно возвращён в режим $verifiedMode, Wi-Fi стек Android перезапущен.",
+          summary = summary,
+          failureJournal = failureJournal,
         )
       }
 
-      if (result == null) {
-        crashLogSink.markCascadeFinished()
-      }
+      if (result != null) return result
 
-      return result ?: RestoreManagedResult(
+      val timeoutMsg = "Таймаут 6-шагового каскадного возврата в Managed Mode (35 сек). Проверьте журнал."
+      crashLogSink.recordPendingStep(
+        buildFailureJournalLine(
+          stepLabel = lastStepLabel,
+          command = lastCommand,
+          exitCode = 124,
+          stderr = timeoutMsg,
+        ),
+      )
+      val journal = crashLogSink.readUnfinishedJournal()
+      return RestoreManagedResult(
         success = false,
         currentMode = "unknown",
         currentIfIndex = null,
-        summary = "Таймаут 6-шагового каскадного возврата в Managed Mode (30 сек). Проверьте журнал.",
+        summary = timeoutMsg,
+        failureJournal = journal,
       )
     } finally {
       switchMutex.unlock()
@@ -442,18 +665,67 @@ class MonitorModeController(
     }
   }
 
+  fun busyRestoreResult(): RestoreManagedResult = RestoreManagedResult(
+    success = false,
+    currentMode = "busy",
+    currentIfIndex = null,
+    summary = "Операция уже выполняется (защита от повторного параллельного запуска каскада).",
+  )
+
+  private fun evaluateWifiStackEnabled(
+    wifiProbeStdout: String,
+    svcWifiEnableSucceeded: Boolean,
+  ): Boolean {
+    val wifiOn = extractTagValue(wifiProbeStdout, "WIFI_ON")
+    val hasExplicitDisabledText = wifiProbeStdout.contains("Wi-Fi is disabled", ignoreCase = true) ||
+      wifiProbeStdout.contains("Wifi is disabled", ignoreCase = true)
+    if (hasExplicitDisabledText || wifiOn == "0") {
+      return false
+    }
+    val hasExplicitEnabledText = wifiProbeStdout.contains("Wi-Fi is enabled", ignoreCase = true) ||
+      wifiProbeStdout.contains("Wifi is enabled", ignoreCase = true) ||
+      wifiOn == "1" || wifiOn == "2" || wifiOn == "3"
+    if (hasExplicitEnabledText) {
+      return true
+    }
+    return svcWifiEnableSucceeded && wifiProbeStdout.isBlank()
+  }
+
   private suspend fun logAndSync(description: String, logger: DiagnosticLogger?) {
     crashLogSink.recordPendingStep(description)
     logger?.logBefore(description)
   }
 
-  private suspend fun terminateAllWirelessChildProcesses(iface: String, logger: DiagnosticLogger?) {
+  private suspend fun recordCommandError(stepLabel: String, res: ShellResult) {
+    val errDetail = res.stderr.trim().ifBlank { res.stdout.trim().ifBlank { "без вывода в STDERR" } }
+    crashLogSink.recordPendingStep(
+      buildFailureJournalLine(
+        stepLabel = stepLabel,
+        command = res.command,
+        exitCode = res.exitCode,
+        stderr = errDetail,
+      ),
+    )
+  }
+
+  private fun buildFailureJournalLine(
+    stepLabel: String,
+    command: String,
+    exitCode: Int,
+    stderr: String,
+  ): String = "ОШИБКА $stepLabel | Команда: $command | exit=$exitCode | STDERR: $stderr"
+
+  private suspend fun terminateAllWirelessChildProcesses(
+    iface: String,
+    stepLabel: String,
+    logger: DiagnosticLogger?,
+  ) {
     val sigIntCmd =
       "pkill -INT -f \"tcpdump.*$iface\" 2>/dev/null || killall -INT tcpdump 2>/dev/null || true; " +
         "pkill -INT -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || killall -INT aireplay-ng 2>/dev/null || killall -INT libaireplay-ng.so 2>/dev/null || true; " +
         "pkill -INT -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -INT hostapd 2>/dev/null || killall -INT libhostapd.so 2>/dev/null || true"
     val intRes = shellExecutor.executeRoot(sigIntCmd, timeoutMs = 3_000L)
-    logger?.logAfter(intRes)
+    logger?.logAfter(intRes, stepLabel = stepLabel)
 
     // Обязательная пауза 300 мс после SIGINT
     delay(300L)
@@ -470,7 +742,7 @@ class MonitorModeController(
           "pkill -KILL -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || killall -KILL aireplay-ng 2>/dev/null || killall -KILL libaireplay-ng.so 2>/dev/null || true; " +
           "pkill -KILL -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -KILL hostapd 2>/dev/null || killall -KILL libhostapd.so 2>/dev/null || true"
       val killRes = shellExecutor.executeRoot(killCmd, timeoutMs = 2_000L)
-      logger?.logAfter(killRes, summaryNote = "SIGKILL оставшихся процессов (попытка ${attempt + 1})")
+      logger?.logAfter(killRes, summaryNote = "SIGKILL оставшихся процессов (попытка ${attempt + 1})", stepLabel = stepLabel)
       delay(200L)
     }
   }
@@ -480,8 +752,8 @@ class MonitorModeController(
       "for d in /sys/class/net/*; do " +
         "[ -e \"\$d\" ] || continue; " +
         "n=\${d##*/}; " +
-        "if [ -d \"\$d/wireless\" ] || [ -d \"\$d/phy80211\" ]; then " +
-        "devp=\$(readlink -f \"\$d/device\" 2>/dev/null || echo \"\"); " +
+        "if [ -d \"\$d/wireless\" ] || [ -d \"\$d/phy80211\" ] || [ \"\$n\" = \"wlan1\" ] || [ \"\$n\" = \"p2p0\" ]; then " +
+        "devp=\"\"; if [ -e \"\$d/device\" ]; then devp=\$(readlink -f \"\$d/device\" 2>/dev/null || echo \"\"); fi; " +
         "echo \"\$n|\$devp\"; fi; done",
       timeoutMs = 2_500L,
     )
@@ -499,7 +771,7 @@ class MonitorModeController(
       .toList()
 
     val ordered = linkedSetOf<String>()
-    // Сначала вторичные интерфейсы (p2p0, wlan1, swlan0 и т.д.), затем основной iface
+    // Сначала вспомогательные интерфейсы (wlan1, p2p0, swlan0 и т.д.), затем основной iface
     discovered.filter { it != primaryIface }.forEach { ordered.add(it) }
     ordered.add(primaryIface)
     return ordered.toList()
@@ -520,21 +792,26 @@ class MonitorModeController(
   private suspend fun verifyManagedAppearanceInIwDev(
     iface: String,
     iwTool: ToolLocation?,
+    stepLabel: String,
     logger: DiagnosticLogger?,
   ): String {
     if (iwTool?.isAvailable != true) return "managed"
+    var lastSeenType: String? = null
     repeat(3) { attempt ->
       val iwRes = shellExecutor.executeRoot(iwTool.formatInvocation("dev"), timeoutMs = 3_000L)
       if (attempt == 0 || iwRes.stdout.contains(iface)) {
-        logger?.logAfter(iwRes)
+        logger?.logAfter(iwRes, stepLabel = stepLabel)
       }
       val match = WifiHardwareParser.parseIwDev(iwRes.stdout).firstOrNull { it.name == iface }
+      if (match != null && !match.type.isNullOrBlank()) {
+        lastSeenType = match.type
+      }
       if (match != null && match.type.equals("managed", ignoreCase = true)) {
         return "managed"
       }
       if (attempt < 2) delay(250L)
     }
-    return "managed"
+    return lastSeenType ?: "unknown"
   }
 
   private fun busyMonitorResult(previousIfIndex: Int?): ModeSwitchResult = ModeSwitchResult(
@@ -545,13 +822,6 @@ class MonitorModeController(
     previousIfIndex = previousIfIndex,
     currentIfIndex = previousIfIndex,
     reason = "Переключение уже выполняется (защита от параллельного запуска).",
-  )
-
-  private fun busyRestoreResult(): RestoreManagedResult = RestoreManagedResult(
-    success = false,
-    currentMode = "busy",
-    currentIfIndex = null,
-    summary = "Операция уже выполняется (защита от повторного нажатия).",
   )
 
   private fun extractTagValue(output: String, key: String): String? {

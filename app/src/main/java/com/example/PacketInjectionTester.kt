@@ -6,6 +6,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 enum class InjectionStatus {
   WORKING,
   NOT_FOUND,
+  LAUNCH_ERROR,
   BLOCKED_BY_DRIVER,
   NOT_IN_MONITOR,
   TIMEOUT_OR_ERROR,
@@ -17,19 +18,24 @@ data class InjectionTestResult(
   val rawOutput: String,
   val binarySource: String?,
   val binaryPath: String?,
+  val exitCode: Int? = null,
 )
 
 /**
  * Тестировщик инъекции пакетов (aireplay-ng --test <iface>):
  * - находит бинарник через AireplayManager (nativeLibraryDir -> filesDir/bin -> system/Termux/NetHunter);
  * - предварительно фиксирует канал (если указан iw);
- * - выполняет тест с жёстким таймаутом 8–10 секунд и обязательным завершением процесса;
- * - различает рабочую инъекцию [SUCCESS], блокировку драйвером/прошивкой [PARTIAL] и отсутствие бинарника [PARTIAL].
+ * - выполняет тест через `export LD_LIBRARY_PATH=... && timeout 8 "<path>" --test "<iface>"`;
+ * - отличает ошибки запуска утилиты (exit=127, linker, No such file, Permission denied) от реальной блокировки инъекции чипом/прошивкой.
  */
 class PacketInjectionTester(
   private val shellExecutor: ShellExecutor,
   private val aireplayResolver: BinaryExtractor,
 ) {
+
+  companion object {
+    private const val STEP_LABEL = "5. Тест инъекции (aireplay-ng)"
+  }
 
   suspend fun resolveBinary(): AireplayResolution =
     aireplayResolver.resolveAireplay(shellExecutor)
@@ -59,17 +65,19 @@ class PacketInjectionTester(
 
     val missingLib = binary.missingSharedLib
     if (!missingLib.isNullOrBlank()) {
-      val msg = BinaryRunner.formatLinkerFailureMessage(
+      val linkerMsg = BinaryRunner.formatLinkerFailureMessage(
         binaryName = "aireplay-ng",
         output = "CANNOT LINK EXECUTABLE: library \"$missingLib\" not found",
       )
+      val msg = "Ошибка запуска утилиты (библиотека не найдена): $linkerMsg"
       logger?.logNote(msg, isError = true)
       return InjectionTestResult(
-        status = InjectionStatus.TIMEOUT_OR_ERROR,
+        status = InjectionStatus.LAUNCH_ERROR,
         summary = msg,
-        rawOutput = msg,
+        rawOutput = linkerMsg,
         binarySource = binary.sourceLabel,
         binaryPath = binary.path,
+        exitCode = 127,
       )
     }
 
@@ -90,11 +98,11 @@ class PacketInjectionTester(
       val chCmd = iwTool.formatInvocation("dev $iface set channel $targetChannel")
       logger?.logBefore("Фиксация канала $targetChannel перед тестом инъекции ($chCmd)")
       val chRes = shellExecutor.executeRoot(chCmd, timeoutMs = 2_000L)
-      logger?.logAfter(chRes)
+      logger?.logAfter(chRes, stepLabel = STEP_LABEL)
       delay(200L)
     }
 
-    val cmd = "timeout 8 ${binary.formatInvocation("--test $iface")}"
+    val cmd = binary.formatInvocation("--test \"$iface\"", timeoutSeconds = 8)
     logger?.logBefore("Запуск теста инъекции (${binary.sourceLabel}, таймаут 8-10 сек): $cmd")
 
     return try {
@@ -103,45 +111,83 @@ class PacketInjectionTester(
       }
 
       if (res == null || res.timedOut) {
-        val msg = "Таймаут теста инъекции aireplay-ng (10 сек) на $iface — процесс принудительно завершён."
+        if (res != null) {
+          logger?.logAfter(res, stepLabel = STEP_LABEL)
+        }
+        val stderrText = res?.stderr?.trim().orEmpty()
+        val msg = buildString {
+          append("Таймаут теста инъекции aireplay-ng (10 сек) на $iface (exit=${res?.exitCode ?: 124})")
+          if (stderrText.isNotEmpty()) append(" · STDERR: $stderrText")
+        }
         logger?.logNote(msg, isError = true)
         InjectionTestResult(
           status = InjectionStatus.TIMEOUT_OR_ERROR,
           summary = msg,
-          rawOutput = res?.stderr.orEmpty(),
+          rawOutput = listOfNotNull(
+            res?.stdout?.takeIf { it.isNotBlank() },
+            res?.stderr?.takeIf { it.isNotBlank() },
+          ).joinToString("\n"),
           binarySource = binary.sourceLabel,
           binaryPath = binary.path,
+          exitCode = res?.exitCode ?: 124,
         )
       } else {
-        logger?.logAfter(res)
+        logger?.logAfter(res, stepLabel = STEP_LABEL)
         val combinedOutput = listOf(res.stdout, res.stderr)
           .filter { it.isNotBlank() }
           .joinToString("\n")
 
-        if (BinaryRunner.hasLinkerFailure(combinedOutput)) {
-          val linkerMsg = BinaryRunner.formatLinkerFailureMessage("aireplay-ng", combinedOutput)
-          logger?.logNote(linkerMsg, isError = true)
+        if (isUtilityLaunchFailure(res, combinedOutput)) {
+          val errSummary = formatLaunchFailureSummary(res, combinedOutput)
+          logger?.logNote(errSummary, isError = true)
           InjectionTestResult(
-            status = InjectionStatus.TIMEOUT_OR_ERROR,
-            summary = linkerMsg,
+            status = InjectionStatus.LAUNCH_ERROR,
+            summary = errSummary,
             rawOutput = combinedOutput,
             binarySource = binary.sourceLabel,
             binaryPath = binary.path,
+            exitCode = res.exitCode,
           )
         } else {
           val parsed = WifiHardwareParser.parseAireplayTest(combinedOutput)
-          val status = when {
-            parsed.injectionWorking -> InjectionStatus.WORKING
-            parsed.driverOrFirmwareBlocked -> InjectionStatus.BLOCKED_BY_DRIVER
-            else -> InjectionStatus.BLOCKED_BY_DRIVER
+          when {
+            parsed.injectionWorking -> InjectionTestResult(
+              status = InjectionStatus.WORKING,
+              summary = parsed.summary,
+              rawOutput = combinedOutput,
+              binarySource = binary.sourceLabel,
+              binaryPath = binary.path,
+              exitCode = res.exitCode,
+            )
+            parsed.driverOrFirmwareBlocked -> InjectionTestResult(
+              status = InjectionStatus.BLOCKED_BY_DRIVER,
+              summary = parsed.summary,
+              rawOutput = combinedOutput,
+              binarySource = binary.sourceLabel,
+              binaryPath = binary.path,
+              exitCode = res.exitCode,
+            )
+            res.exitCode != 0 -> {
+              val errSummary = formatLaunchFailureSummary(res, combinedOutput)
+              logger?.logNote(errSummary, isError = true)
+              InjectionTestResult(
+                status = InjectionStatus.LAUNCH_ERROR,
+                summary = errSummary,
+                rawOutput = combinedOutput,
+                binarySource = binary.sourceLabel,
+                binaryPath = binary.path,
+                exitCode = res.exitCode,
+              )
+            }
+            else -> InjectionTestResult(
+              status = InjectionStatus.TIMEOUT_OR_ERROR,
+              summary = "Утилита aireplay-ng завершилась без подтверждения инъекции (exit=${res.exitCode}): ${parsed.summary}",
+              rawOutput = combinedOutput,
+              binarySource = binary.sourceLabel,
+              binaryPath = binary.path,
+              exitCode = res.exitCode,
+            )
           }
-          InjectionTestResult(
-            status = status,
-            summary = parsed.summary,
-            rawOutput = combinedOutput,
-            binarySource = binary.sourceLabel,
-            binaryPath = binary.path,
-          )
         }
       }
     } finally {
@@ -152,6 +198,49 @@ class PacketInjectionTester(
           "pkill -KILL -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || true",
         timeoutMs = 2_000L,
       )
+    }
+  }
+
+  private fun isUtilityLaunchFailure(res: ShellResult, combinedOutput: String): Boolean {
+    if (res.exitCode == 126 || res.exitCode == 127) return true
+    if (BinaryRunner.hasLinkerFailure(combinedOutput)) return true
+
+    val hasAireplayDiagnosticOutput =
+      combinedOutput.contains("Trying broadcast probe", ignoreCase = true) ||
+        combinedOutput.contains("Injection is working!", ignoreCase = true) ||
+        combinedOutput.contains("ARP linktype", ignoreCase = true) ||
+        combinedOutput.contains("SIOCSIWMODE", ignoreCase = true) ||
+        Regex("""\b\d+/30\b""").containsMatchIn(combinedOutput)
+
+    if (hasAireplayDiagnosticOutput) return false
+
+    val errText = listOf(res.stderr, res.stdout).joinToString("\n")
+    return errText.contains("No such file or directory", ignoreCase = true) ||
+      errText.contains("Permission denied", ignoreCase = true) ||
+      errText.contains("Exec format error", ignoreCase = true) ||
+      errText.contains("can't execute", ignoreCase = true) ||
+      errText.contains("not executable", ignoreCase = true) ||
+      errText.contains("env: exec", ignoreCase = true) ||
+      Regex("""(?:^|:)\s*not found\b""", RegexOption.IGNORE_CASE).containsMatchIn(errText)
+  }
+
+  private fun formatLaunchFailureSummary(res: ShellResult, combinedOutput: String): String {
+    val linkerDetail = if (BinaryRunner.hasLinkerFailure(combinedOutput)) {
+      BinaryRunner.formatLinkerFailureMessage("aireplay-ng", combinedOutput)
+    } else {
+      null
+    }
+    val stderrDetail = res.stderr.trim().ifBlank { res.stdout.trim() }
+    return buildString {
+      append("Ошибка запуска утилиты (exit=${res.exitCode})")
+      if (!linkerDetail.isNullOrBlank()) {
+        append(": $linkerDetail")
+      }
+      if (stderrDetail.isNotBlank()) {
+        append(" · STDERR: $stderrDetail")
+      } else if (linkerDetail.isNullOrBlank()) {
+        append(": бинарник не запустился или не вернул вывод")
+      }
     }
   }
 }

@@ -158,8 +158,8 @@ class ModeTestEngine(
     var capturedFrames = 0
     var captureNote: String
     if (tcpdumpTool?.isAvailable == true) {
-      val tcpCmd = "timeout 4 ${tcpdumpTool.formatInvocation("-l -n -e -v -i $iface -c 10")}"
-      logger?.logBefore("Захват 802.11 кадров на $iface (CH $targetCh, до 4 сек)")
+      val tcpCmd = tcpdumpTool.formatInvocation("-l -n -e -v -i $iface -c 10", timeoutSeconds = 4)
+      logger?.logBefore("Запуск захвата 802.11 кадров на $iface (CH $targetCh, до 4 сек)")
       val tcpRes = shellExecutor.executeRoot(tcpCmd, timeoutMs = 6_500L)
       logger?.logAfter(tcpRes)
       val parsed = WifiHardwareParser.parseTcpdumpCapture(tcpRes.stdout, tcpRes.stderr)
@@ -209,6 +209,7 @@ class ModeTestEngine(
           InjectionStatus.WORKING -> "подтверждена"
           InjectionStatus.BLOCKED_BY_DRIVER -> "заблокирована чипом (нужен USB OTG)"
           InjectionStatus.NOT_FOUND -> "бинарник aireplay-ng отсутствует"
+          InjectionStatus.LAUNCH_ERROR -> "ошибка запуска утилиты (exit=${injRes.exitCode ?: "?"})"
           else -> "ошибка/таймаут"
         },
       )
@@ -335,7 +336,7 @@ class ModeTestEngine(
           val hwMode = if (targetCh >= 32) "a" else "g"
           val confContent = "interface=$iface\ndriver=nl80211\nssid=MonitorDiagAP\nhw_mode=$hwMode\nchannel=$targetCh\n"
           shellExecutor.executeRoot("printf %s '$confContent' > $tempConfPath", timeoutMs = 2_000L)
-          val probeCmd = "timeout 3 ${hostapdTool.formatInvocation("-dd $tempConfPath")}"
+          val probeCmd = hostapdTool.formatInvocation("-dd $tempConfPath", timeoutSeconds = 3)
           logger?.logBefore("Пробный запуск hostapd (${hostapdTool.sourceLabel}) на CH $targetCh ($hwMode)")
           val hRes = shellExecutor.executeRoot(probeCmd, timeoutMs = 5_000L)
           logger?.logAfter(hRes)
@@ -442,7 +443,7 @@ class ModeTestEngine(
     var scanMethodNote = ""
     if (iwTool?.isAvailable == true) {
       val freqsArg = buildScanFreqsArg(hardware, band, channel)
-      val scanCmd = "timeout 7 ${iwTool.formatInvocation("dev $iface scan $freqsArg".trim())}"
+      val scanCmd = iwTool.formatInvocation("dev $iface scan $freqsArg".trim(), timeoutSeconds = 7)
       logger?.logBefore("Сканирование сетей в managed mode ($scanCmd)")
       val scanRes = shellExecutor.executeRoot(scanCmd, timeoutMs = 8_500L)
       logger?.logAfter(scanRes)

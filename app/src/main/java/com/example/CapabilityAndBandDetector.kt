@@ -89,16 +89,28 @@ class CapabilityAndBandDetector(
         name=${'$'}{d##*/}
         has_w=0
         if [ -d "${'$'}d/wireless" ] || [ -d "${'$'}d/phy80211" ]; then has_w=1; fi
-        devpath=${'$'}(readlink -f "${'$'}d/device" 2>/dev/null || echo "")
-        drv=${'$'}(basename "${'$'}(readlink -f "${'$'}d/device/driver" 2>/dev/null)" 2>/dev/null || echo "")
-        oper=${'$'}(cat "${'$'}d/operstate" 2>/dev/null || echo "")
-        idx=${'$'}(cat "${'$'}d/ifindex" 2>/dev/null || echo "")
-        uev=${'$'}(tr '\n' ';' < "${'$'}d/device/uevent" 2>/dev/null || echo "")
+        devpath=""
+        drv=""
+        uev=""
+        if [ -e "${'$'}d/device" ]; then
+          devpath=${'$'}(readlink -f "${'$'}d/device" 2>/dev/null || echo "")
+          if [ -e "${'$'}d/device/driver" ]; then
+            drv_path=${'$'}(readlink -f "${'$'}d/device/driver" 2>/dev/null || echo "")
+            if [ -n "${'$'}drv_path" ]; then drv=${'$'}{drv_path##*/}; fi
+          fi
+          if [ -f "${'$'}d/device/uevent" ]; then
+            uev=${'$'}(tr '\n' ';' < "${'$'}d/device/uevent" 2>/dev/null || echo "")
+          fi
+        fi
+        oper=""
+        if [ -r "${'$'}d/operstate" ]; then oper=${'$'}(cat "${'$'}d/operstate" 2>/dev/null || echo ""); fi
+        idx=""
+        if [ -r "${'$'}d/ifindex" ]; then idx=${'$'}(cat "${'$'}d/ifindex" 2>/dev/null || echo ""); fi
         echo "IFACE|${'$'}name|${'$'}has_w|${'$'}devpath|${'$'}drv|${'$'}oper|${'$'}idx|${'$'}uev"
       done
     """.trimIndent()
     val sysfsRes = shellExecutor.executeRoot(sysfsScript, timeoutMs = 5_000L)
-    logger?.logAfter(sysfsRes)
+    logger?.logAfter(sysfsRes, stepLabel = "2. Совместимость ядра и iw phy")
 
     val sysfsEntries = sysfsRes.stdout.lineSequence()
       .filter { it.startsWith("IFACE|") }

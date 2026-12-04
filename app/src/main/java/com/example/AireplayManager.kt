@@ -289,7 +289,7 @@ class AireplayManager(
     probeArg: String,
     shellExecutor: ShellExecutor,
   ): String? {
-    val cmd = "timeout 2 ${tool.formatInvocation(probeArg)}"
+    val cmd = tool.formatInvocation(probeArg, timeoutSeconds = 2)
     val res = shellExecutor.executeRoot(cmd, timeoutMs = 3_500L)
     val combined = "${res.stdout}\n${res.stderr}"
     if (!BinaryRunner.hasLinkerFailure(combined)) {
@@ -385,7 +385,7 @@ class AireplayManager(
     val probeCmd = if (isShellScript) {
       "sh -n \"${targetFile.absolutePath}\" 2>&1; echo __EXIT:\$?"
     } else {
-      "${filesDirTool.formatInvocation(probeArg)} 2>&1; echo __EXIT:\$?"
+      "${filesDirTool.formatInvocation(probeArg, timeoutSeconds = 2)} 2>&1; echo __EXIT:\$?"
     }
     val execProbe = shellExecutor.executeRoot(probeCmd, timeoutMs = 3_000L)
     val probeOutput = execProbe.stdout + "\n" + execProbe.stderr

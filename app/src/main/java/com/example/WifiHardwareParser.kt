@@ -652,7 +652,7 @@ object WifiHardwareParser {
       else -> {
         val lastMeaningful = output.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }
           ?: "Инъекция не подтверждена"
-        "$blockBaseMessage [$lastMeaningful]"
+        "aireplay-ng завершился без подтверждения инъекции [$lastMeaningful]"
       }
     }
 

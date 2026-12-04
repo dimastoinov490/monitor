@@ -188,15 +188,31 @@ fun CrashRecoveryJournalBanner(
           Text(text = stringResource(R.string.crash_journal_dismiss))
         }
       }
-      Text(
-        text = journal,
-        style = MaterialTheme.typography.bodySmall.copy(
-          fontFamily = JetBrainsMonoFontFamily,
-          fontSize = 11.sp,
-          lineHeight = 15.sp,
-        ),
-        color = MaterialTheme.colorScheme.onSurface,
-      )
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 220.dp)
+          .clip(RoundedCornerShape(8.dp))
+          .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+          .border(1.dp, diagColors.error.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+          .padding(10.dp),
+      ) {
+        val journalScroll = rememberScrollState()
+        SelectionContainer {
+          Text(
+            text = journal,
+            style = MaterialTheme.typography.bodySmall.copy(
+              fontFamily = JetBrainsMonoFontFamily,
+              fontSize = 11.sp,
+              lineHeight = 15.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+              .fillMaxWidth()
+              .verticalScroll(journalScroll),
+          )
+        }
+      }
     }
   }
 }
@@ -699,7 +715,7 @@ private fun DiagnosticStepCard(step: DiagnosticStep) {
     StepStatus.FAILED -> {
       statusColor = diagColors.error
       statusBg = diagColors.errorContainer
-      statusLabel = stringResource(R.string.status_failed)
+      statusLabel = step.statusLabel ?: stringResource(R.string.status_failed)
     }
   }
 
@@ -1329,6 +1345,7 @@ fun LogsAndDriverSection(
 @Composable
 private fun CommandLogBlock(entry: CommandLogEntry) {
   val diagColors = LocalDiagnosticColors.current
+  val stepBadge = entry.stepLabel?.takeIf { it.isNotBlank() }
   if (entry.isPreExecutionNote) {
     val isErr = entry.exitCode != 0
     Surface(
@@ -1340,15 +1357,26 @@ private fun CommandLogBlock(entry: CommandLogEntry) {
         if (isErr) diagColors.error.copy(alpha = 0.35f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
       ),
     ) {
-      Text(
-        text = "[${entry.timestamp}] ${entry.command}",
-        style = MaterialTheme.typography.bodySmall.copy(
-          fontWeight = FontWeight.Medium,
-          fontSize = 11.5.sp,
-        ),
-        color = if (isErr) diagColors.error else MaterialTheme.colorScheme.onPrimaryContainer,
+      Column(
         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-      )
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        if (stepBadge != null) {
+          Text(
+            text = stepBadge,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = if (isErr) diagColors.error else MaterialTheme.colorScheme.primary,
+          )
+        }
+        Text(
+          text = "[${entry.timestamp}] ${entry.command}",
+          style = MaterialTheme.typography.bodySmall.copy(
+            fontWeight = FontWeight.Medium,
+            fontSize = 11.5.sp,
+          ),
+          color = if (isErr) diagColors.error else MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+      }
     }
     return
   }
@@ -1359,8 +1387,12 @@ private fun CommandLogBlock(entry: CommandLogEntry) {
     modifier = Modifier
       .fillMaxWidth()
       .clip(RoundedCornerShape(8.dp))
-      .background(MaterialTheme.colorScheme.surface)
-      .border(1.dp, diagColors.cardBorder, RoundedCornerShape(8.dp))
+      .background(if (exitOk) MaterialTheme.colorScheme.surface else diagColors.errorContainer.copy(alpha = 0.32f))
+      .border(
+        1.dp,
+        if (exitOk) diagColors.cardBorder else diagColors.error.copy(alpha = 0.45f),
+        RoundedCornerShape(8.dp),
+      )
       .padding(10.dp),
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
@@ -1370,12 +1402,19 @@ private fun CommandLogBlock(entry: CommandLogEntry) {
       verticalAlignment = Alignment.CenterVertically,
     ) {
       Text(
-        text = "${entry.timestamp} · ${entry.durationMs} мс",
+        text = buildString {
+          if (stepBadge != null) append("$stepBadge · ")
+          append("${entry.timestamp} · ${entry.durationMs} мс")
+        },
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (exitOk) MaterialTheme.colorScheme.onSurfaceVariant else diagColors.error,
+        modifier = Modifier.weight(1f),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
+      Spacer(modifier = Modifier.width(6.dp))
       Text(
-        text = if (entry.timedOut) "TIMEOUT" else "exit=${entry.exitCode}",
+        text = if (entry.timedOut) "TIMEOUT (exit=${entry.exitCode})" else "exit=${entry.exitCode}",
         style = MaterialTheme.typography.labelSmall.copy(
           fontFamily = JetBrainsMonoFontFamily,
           fontWeight = FontWeight.SemiBold,
@@ -1406,9 +1445,9 @@ private fun CommandLogBlock(entry: CommandLogEntry) {
       )
     }
 
-    if (entry.stderr.isNotBlank()) {
+    if (entry.stderr.isNotBlank() || !exitOk) {
       Text(
-        text = "stderr: ${entry.stderr}",
+        text = "STDERR: ${entry.stderr.ifBlank { "(пусто)" }}",
         style = MaterialTheme.typography.bodySmall.copy(
           fontFamily = JetBrainsMonoFontFamily,
           fontSize = 11.sp,
