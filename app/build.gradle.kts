@@ -66,17 +66,26 @@ android {
 
 tasks.register("checkAireplayBinaries") {
   group = "verification"
-  description = "Checks whether static aireplay-ng binaries are present in jniLibs or assets/bin."
+  description = "Checks whether aireplay-ng, hostapd, and shared .so dependencies are present in jniLibs or assets/bin."
   val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs").asFile
   val assetsBinDir = layout.projectDirectory.dir("src/main/assets/bin").asFile
   doLast {
     val abis = listOf("arm64-v8a", "armeabi-v7a")
-    val jniFound = abis.filter { jniLibsDir.resolve("$it/libaireplay-ng.so").exists() }
-    val assetsFound = abis.filter { assetsBinDir.resolve("$it/aireplay-ng").exists() }
-    println("aireplay-ng in jniLibs: ${jniFound.ifEmpty { listOf("none") }}")
-    println("aireplay-ng in assets/bin: ${assetsFound.ifEmpty { listOf("none") }}")
-    if (jniFound.isEmpty() && assetsFound.isEmpty()) {
-      println("Hint: run scripts/fetch_aireplay_ng.sh or place libaireplay-ng.so into app/src/main/jniLibs/<abi>/")
+    val aireplayJni = abis.filter { jniLibsDir.resolve("$it/libaireplay-ng.so").exists() }
+    val hostapdJni = abis.filter { jniLibsDir.resolve("$it/libhostapd.so").exists() }
+    val aireplayAssets = abis.filter { assetsBinDir.resolve("$it/aireplay-ng").exists() }
+    val hostapdAssets = abis.filter { assetsBinDir.resolve("$it/hostapd").exists() }
+    val sharedLibsSummary = abis.associateWith { abi ->
+      val dir = jniLibsDir.resolve(abi)
+      dir.listFiles()?.map { it.name }?.sorted().orEmpty()
+    }
+    println("aireplay-ng in jniLibs: ${aireplayJni.ifEmpty { listOf("none") }}")
+    println("hostapd in jniLibs: ${hostapdJni.ifEmpty { listOf("none") }}")
+    println("aireplay-ng in assets/bin: ${aireplayAssets.ifEmpty { listOf("none") }}")
+    println("hostapd in assets/bin: ${hostapdAssets.ifEmpty { listOf("none") }}")
+    println("jniLibs files per ABI: $sharedLibsSummary")
+    if (aireplayJni.isEmpty() && aireplayAssets.isEmpty()) {
+      println("Hint: run scripts/prepare_wifi_bins.sh or place libaireplay-ng.so, libhostapd.so, and .so deps into app/src/main/jniLibs/<abi>/")
     }
   }
 }

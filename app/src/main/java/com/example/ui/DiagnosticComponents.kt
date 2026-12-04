@@ -206,6 +206,7 @@ fun CrashRecoveryJournalBanner(
 fun HardwareInfoCard(
   hardware: WifiHardwareInfo,
   aireplayTool: ToolLocation? = null,
+  hostapdTool: ToolLocation? = null,
   selectedMode: WifiInterfaceMode = WifiInterfaceMode.MONITOR,
   activeMode: WifiInterfaceMode? = null,
   selectedBand: SelectedBandOption = SelectedBandOption.AUTO,
@@ -333,14 +334,35 @@ fun HardwareInfoCard(
           )
         }
         if (aireplayTool != null) {
+          val missing = aireplayTool.missingSharedLib
           HardwareSpecRow(
             label = stringResource(R.string.hardware_label_aireplay),
-            value = if (aireplayTool.isAvailable) {
-              "${aireplayTool.sourceLabel} (${aireplayTool.path})"
-            } else {
-              "не найден (jniLibs / assets / система)"
+            value = when {
+              !missing.isNullOrBlank() ->
+                "${aireplayTool.sourceLabel} · ошибка линковки: не найдена $missing"
+              aireplayTool.isAvailable ->
+                "${aireplayTool.sourceLabel} (${aireplayTool.path})"
+              else ->
+                "не найден (jniLibs / assets / система)"
             },
             monospace = true,
+            valueColor = if (!missing.isNullOrBlank()) diagColors.error else MaterialTheme.colorScheme.onSurface,
+          )
+        }
+        if (hostapdTool != null) {
+          val missing = hostapdTool.missingSharedLib
+          HardwareSpecRow(
+            label = stringResource(R.string.hardware_label_hostapd),
+            value = when {
+              !missing.isNullOrBlank() ->
+                "${hostapdTool.sourceLabel} · ошибка линковки: не найдена $missing"
+              hostapdTool.isAvailable ->
+                "${hostapdTool.sourceLabel} (${hostapdTool.path})"
+              else ->
+                "не найден (опционально для SoftAP)"
+            },
+            monospace = true,
+            valueColor = if (!missing.isNullOrBlank()) diagColors.error else MaterialTheme.colorScheme.onSurface,
           )
         }
       }
@@ -384,6 +406,7 @@ private fun HardwareSpecRow(
   label: String,
   value: String,
   monospace: Boolean = false,
+  valueColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
   Row(
     modifier = Modifier.fillMaxWidth(),
@@ -406,7 +429,7 @@ private fun HardwareSpecRow(
       } else {
         MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
       },
-      color = MaterialTheme.colorScheme.onSurface,
+      color = valueColor,
       modifier = Modifier.weight(0.60f),
     )
   }

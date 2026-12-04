@@ -658,4 +658,151 @@ class WifiDiagnosticUnitTest {
     assertTrue(executed.any { it.contains("dev __p2pcl del") })
     assertEquals("managed", vm.uiState.value.hardware.currentMode)
   }
+
+  @Test
+  fun `toolLocation formats LD_LIBRARY_PATH safely and BinaryRunner detects missing shared libs`() = runTest {
+    val ld = BinaryRunner.buildLdLibraryPath(
+      nativeLibraryDir = "/data/app/com.example/lib/arm64",
+      binDir = "/data/user/0/com.example/files/bin",
+    )
+    val tool = ToolLocation(
+      name = "aireplay-ng",
+      path = "/data/app/com.example/lib/arm64/libaireplay-ng.so",
+      sourceLabel = "jniLibs (nativeLibraryDir)",
+      ldLibraryPath = ld,
+    )
+    val cmd = "timeout 8 ${tool.formatInvocation("--test wlan0")}"
+    assertEquals(
+      "timeout 8 env LD_LIBRARY_PATH=\"/data/app/com.example/lib/arm64:/data/user/0/com.example/files/bin:\$LD_LIBRARY_PATH\" /data/app/com.example/lib/arm64/libaireplay-ng.so --test wlan0",
+      cmd,
+    )
+
+    val linkerErr = """
+      CANNOT LINK EXECUTABLE "/data/app/com.example/lib/arm64/libaireplay-ng.so": library "libnl-3.so" not found
+    """.trimIndent()
+    assertTrue(BinaryRunner.hasLinkerFailure(linkerErr))
+    assertEquals("libnl-3.so", BinaryRunner.parseMissingSharedLibrary(linkerErr))
+
+    val resolver = object : BinaryExtractor {
+      override suspend fun resolveAireplay(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(toolLocation = tool, detailMessage = "OK")
+    }
+    val fakeShell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
+        ShellResult(command, "", linkerErr, 1)
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation = ToolLocation(toolName, null, "")
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> = emptyMap()
+    }
+
+    val res = PacketInjectionTester(fakeShell, resolver).runInjectionTest(
+      iface = "wlan0",
+      isMonitorMode = true,
+      iwTool = ToolLocation("iw", "/system/bin/iw", "/system/bin"),
+    )
+    assertEquals(InjectionStatus.TIMEOUT_OR_ERROR, res.status)
+    assertTrue(res.summary.contains("libnl-3.so"))
+  }
+
+  @Test
+  fun `modeTestEngine runs bundled hostapd with LD_LIBRARY_PATH and cascade kills hostapd`() = runTest {
+    val executed = mutableListOf<String>()
+    val fakeShell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult {
+        executed += command
+        val out = when {
+          command.contains("for d in /sys/class/net/*") ->
+            "wlan0|/sys/devices/platform/soc/icnss/net/wlan0"
+          command.contains("pgrep") -> "DEAD"
+          command.endsWith("dev") -> "phy#0\n\tInterface wlan0\n\t\ttype AP"
+          command.contains("link show dev wlan0") -> "10: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500 state UP"
+          command.contains("libhostapd.so") -> "wlan0: AP-ENABLED"
+          else -> ""
+        }
+        return ShellResult(command, out, "", 0)
+      }
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation =
+        ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> = emptyMap()
+    }
+
+    val extractor = object : BinaryExtractor {
+      override suspend fun resolveAireplay(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(null, "missing")
+
+      override suspend fun resolveHostapd(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(
+          toolLocation = ToolLocation(
+            name = "hostapd",
+            path = "/data/app/lib/arm64/libhostapd.so",
+            sourceLabel = "jniLibs (nativeLibraryDir)",
+            ldLibraryPath = "/data/app/lib/arm64:/data/user/0/app/files/bin",
+          ),
+          detailMessage = "OK",
+        )
+    }
+
+    val controller = MonitorModeController(fakeShell, NoOpCrashLogSink)
+    val restorer = SafeManagedRestorer(fakeShell, controller)
+    val scanner = WifiMonitorScanner(fakeShell)
+    val engine = ModeTestEngine(
+      shellExecutor = fakeShell,
+      modeController = controller,
+      safeManagedRestorer = restorer,
+      monitorScanner = scanner,
+      packetInjectionTester = PacketInjectionTester(fakeShell, extractor),
+      binaryExtractor = extractor,
+    )
+
+    val hw = WifiHardwareInfo(
+      interfaceName = "wlan0",
+      phyName = "phy0",
+      supportedBands = listOf("2.4 GHz"),
+      supportedModes = listOf("managed", "AP"),
+      supportedChannels24Ghz = listOf(6),
+      phyChannels = listOf(PhyChannelInfo(6, 2437, "2.4 GHz")),
+      rootGranted = true,
+    )
+    val tools = mapOf(
+      "iw" to ToolLocation("iw", "/system/bin/iw", "/system/bin"),
+      "ip" to ToolLocation("ip", "/system/bin/ip", "/system/bin"),
+    )
+
+    val apRes = engine.testMode(
+      mode = WifiInterfaceMode.AP,
+      hardware = hw,
+      tools = tools,
+      selectedBand = SelectedBandOption.BAND_24,
+      selectedChannel = null,
+    )
+
+    assertEquals(ModeTestOutcome.WORKS, apRes.outcome)
+    assertTrue(apRes.details.contains("AP-ENABLED"))
+    assertTrue(executed.any { it.contains("LD_LIBRARY_PATH=") && it.contains("libhostapd.so -dd") })
+    assertTrue(executed.any { it.contains("pkill -INT") && it.contains("libhostapd") })
+  }
 }

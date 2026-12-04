@@ -127,7 +127,7 @@ class MonitorModeController(
       crashLogSink.clearJournal()
       val result = withTimeoutOrNull(22_000L) {
         // 1. Остановка активных захватов и процессов
-        logAndSync("Вход в Monitor Mode [1/5]: остановка tcpdump/aireplay-ng на $iface", logger)
+        logAndSync("Вход в Monitor Mode [1/5]: остановка tcpdump/aireplay-ng/hostapd на $iface", logger)
         stopActiveProcesses()
         terminateAllWirelessChildProcesses(iface, logger)
         delay(300L)
@@ -275,7 +275,7 @@ class MonitorModeController(
 
   /**
    * Надёжный 6-шаговый каскадный возврат в Managed Mode без kernel panic / перезагрузки:
-   * 1) Остановить фоновые сканеры каналов и дочерние процессы (tcpdump, aireplay-ng) — SIGINT, пауза 300 мс, SIGKILL остатков и проверка отсутствия процессов.
+   * 1) Остановить фоновые сканеры каналов и дочерние процессы (tcpdump, aireplay-ng, hostapd) — SIGINT, пауза 300 мс, SIGKILL остатков и проверка отсутствия процессов.
    * 2) Перевести все затронутые беспроводные интерфейсы (основной wlan0 и вторичные wlan1/p2p0) в состояние DOWN + пауза 400 мс.
    * 3) Если интерфейс в monitor, мягко выполнить iw dev <iface> set type managed + пауза 400 мс.
    * 4) Если присутствует sysfs con_mode, записать 0 и выдержать паузу стабилизации 900 мс.
@@ -301,9 +301,9 @@ class MonitorModeController(
     try {
       crashLogSink.clearJournal()
       val result = withTimeoutOrNull(30_000L) {
-        // Шаг 1: Остановка сканера каналов и всех дочерних процессов захвата/инъекции
+        // Шаг 1: Остановка сканера каналов и всех дочерних процессов захвата/инъекции/AP
         logAndSync(
-          "Каскад [1/6]: Остановка фонового сканера и процессов (tcpdump, aireplay-ng) — SIGINT, 300 мс, SIGKILL",
+          "Каскад [1/6]: Остановка фонового сканера и процессов (tcpdump, aireplay-ng, hostapd) — SIGINT, 300 мс, SIGKILL",
           logger,
         )
         stopActiveProcesses()
@@ -450,7 +450,8 @@ class MonitorModeController(
   private suspend fun terminateAllWirelessChildProcesses(iface: String, logger: DiagnosticLogger?) {
     val sigIntCmd =
       "pkill -INT -f \"tcpdump.*$iface\" 2>/dev/null || killall -INT tcpdump 2>/dev/null || true; " +
-        "pkill -INT -f \"aireplay-ng.*$iface\" 2>/dev/null || killall -INT aireplay-ng 2>/dev/null || true"
+        "pkill -INT -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || killall -INT aireplay-ng 2>/dev/null || killall -INT libaireplay-ng.so 2>/dev/null || true; " +
+        "pkill -INT -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -INT hostapd 2>/dev/null || killall -INT libhostapd.so 2>/dev/null || true"
     val intRes = shellExecutor.executeRoot(sigIntCmd, timeoutMs = 3_000L)
     logger?.logAfter(intRes)
 
@@ -460,13 +461,14 @@ class MonitorModeController(
     // Проверяем оставшиеся процессы и добиваем через SIGKILL до полного отсутствия
     repeat(3) { attempt ->
       val aliveCheck = shellExecutor.executeRoot(
-        "pgrep -f \"(tcpdump|aireplay-ng).*$iface|tcpdump|aireplay-ng\" >/dev/null 2>&1 && echo ALIVE || echo DEAD",
+        "pgrep -f \"(tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd).*$iface|tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd\" >/dev/null 2>&1 && echo ALIVE || echo DEAD",
         timeoutMs = 1_500L,
       )
       if (!aliveCheck.stdout.contains("ALIVE")) return
       val killCmd =
         "pkill -KILL -f \"tcpdump.*$iface\" 2>/dev/null || killall -KILL tcpdump 2>/dev/null || true; " +
-          "pkill -KILL -f \"aireplay-ng.*$iface\" 2>/dev/null || killall -KILL aireplay-ng 2>/dev/null || true"
+          "pkill -KILL -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || killall -KILL aireplay-ng 2>/dev/null || killall -KILL libaireplay-ng.so 2>/dev/null || true; " +
+          "pkill -KILL -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -KILL hostapd 2>/dev/null || killall -KILL libhostapd.so 2>/dev/null || true"
       val killRes = shellExecutor.executeRoot(killCmd, timeoutMs = 2_000L)
       logger?.logAfter(killRes, summaryNote = "SIGKILL оставшихся процессов (попытка ${attempt + 1})")
       delay(200L)

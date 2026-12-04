@@ -191,6 +191,7 @@ class MonitorTesterViewModel(
     safeManagedRestorer = safeManagedRestorer,
     monitorScanner = monitorScanner,
     packetInjectionTester = injectionTester,
+    binaryExtractor = binaryExtractor,
   )
 
   private val _uiState = MutableStateFlow(MonitorTesterUiState())
@@ -524,9 +525,10 @@ class MonitorTesterViewModel(
     val ipTool = tools["ip"]
     val tcpdumpTool = tools["tcpdump"]
 
-    val foundList = tools.values.filter { it.isAvailable }.joinToString(", ") {
-      "${it.name} (${it.sourceLabel})"
-    }
+    val foundList = tools.values.filter { it.isAvailable && it.missingSharedLib.isNullOrBlank() }
+      .joinToString(", ") { "${it.name} (${it.sourceLabel})" }
+    val brokenLinkerList = tools.values.filter { !it.missingSharedLib.isNullOrBlank() }
+      .joinToString("; ") { "${it.name}: не хватает ${it.missingSharedLib}" }
     val missingList = tools.values.filterNot { it.isAvailable }.joinToString(", ") { it.name }
 
     if (iwTool?.isAvailable != true && report.conModePath == null) {
@@ -539,12 +541,18 @@ class MonitorTesterViewModel(
       return
     }
 
+    val step1Status = if (iwTool?.isAvailable == true && ipTool?.isAvailable == true && brokenLinkerList.isBlank()) {
+      StepStatus.SUCCESS
+    } else {
+      StepStatus.PARTIAL
+    }
     updateStep(
       DiagnosticStepId.ROOT_AND_TOOLS,
-      if (iwTool?.isAvailable == true && ipTool?.isAvailable == true) StepStatus.SUCCESS else StepStatus.PARTIAL,
+      step1Status,
       buildString {
         append("uid=0 (root) подтверждён. ")
         if (foundList.isNotEmpty()) append("Найдены: $foundList. ")
+        if (brokenLinkerList.isNotEmpty()) append("Ошибки линковки: $brokenLinkerList. ")
         if (missingList.isNotEmpty()) append("Отсутствуют: $missingList.")
       }.trim(),
     )

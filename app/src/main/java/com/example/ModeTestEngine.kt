@@ -38,6 +38,7 @@ class ModeTestEngine(
   private val safeManagedRestorer: SafeManagedRestorer,
   private val monitorScanner: WifiMonitorScanner,
   private val packetInjectionTester: PacketInjectionTester,
+  private val binaryExtractor: BinaryExtractor = NoOpBinaryExtractor,
 ) {
   private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
@@ -320,27 +321,40 @@ class ModeTestEngine(
       )
       apInterfaceUp = WifiHardwareParser.evaluateInterfaceLinkStatus(ipAfter.stdout, null).hasUpFlag
 
-      // Пробуем реальный запуск hostapd (если присутствует в системе/chroot)
-      val hostapdTool = shellExecutor.findTool("hostapd")
-      if (hostapdTool.isAvailable) {
-        val hwMode = if (targetCh >= 32) "a" else "g"
-        val confContent = "interface=$iface\ndriver=nl80211\nssid=MonitorDiagAP\nhw_mode=$hwMode\nchannel=$targetCh\n"
-        shellExecutor.executeRoot("printf %s '$confContent' > $tempConfPath", timeoutMs = 2_000L)
-        val probeCmd = "timeout 3 ${hostapdTool.formatInvocation("-dd $tempConfPath")}"
-        logger?.logBefore("Пробный запуск hostapd на CH $targetCh ($hwMode)")
-        val hRes = shellExecutor.executeRoot(probeCmd, timeoutMs = 5_000L)
-        logger?.logAfter(hRes)
-        val combined = "${hRes.stdout}\n${hRes.stderr}"
-        hostapdConfirmed = combined.contains("AP-ENABLED", ignoreCase = true) ||
-          combined.contains("Setup of interface done", ignoreCase = true)
-        hostapdNote = when {
-          hostapdConfirmed -> "hostapd успешно инициализировал SoftAP (AP-ENABLED на CH $targetCh)"
-          combined.contains("no IR", ignoreCase = true) || combined.contains("not allowed", ignoreCase = true) ->
-            "hostapd отклонён регулятором для канала $targetCh (no IR / DFS)"
-          else -> "hostapd завершился с ошибкой: ${hRes.stderr.lineSequence().lastOrNull().orEmpty()}"
+      // Пробуем реальный запуск hostapd (из nativeLibraryDir/filesDir/bin с LD_LIBRARY_PATH или из системы/chroot)
+      val hostapdTool = tools["hostapd"]?.takeIf { it.isAvailable }
+        ?: binaryExtractor.resolveHostapd(shellExecutor).toolLocation
+      if (hostapdTool != null && hostapdTool.isAvailable) {
+        val missingLib = hostapdTool.missingSharedLib
+        if (!missingLib.isNullOrBlank()) {
+          hostapdNote = BinaryRunner.formatLinkerFailureMessage(
+            binaryName = "hostapd",
+            output = "CANNOT LINK EXECUTABLE: library \"$missingLib\" not found",
+          )
+        } else {
+          val hwMode = if (targetCh >= 32) "a" else "g"
+          val confContent = "interface=$iface\ndriver=nl80211\nssid=MonitorDiagAP\nhw_mode=$hwMode\nchannel=$targetCh\n"
+          shellExecutor.executeRoot("printf %s '$confContent' > $tempConfPath", timeoutMs = 2_000L)
+          val probeCmd = "timeout 3 ${hostapdTool.formatInvocation("-dd $tempConfPath")}"
+          logger?.logBefore("Пробный запуск hostapd (${hostapdTool.sourceLabel}) на CH $targetCh ($hwMode)")
+          val hRes = shellExecutor.executeRoot(probeCmd, timeoutMs = 5_000L)
+          logger?.logAfter(hRes)
+          val combined = "${hRes.stdout}\n${hRes.stderr}"
+          hostapdConfirmed = combined.contains("AP-ENABLED", ignoreCase = true) ||
+            combined.contains("Setup of interface done", ignoreCase = true)
+          hostapdNote = when {
+            hostapdConfirmed ->
+              "hostapd (${hostapdTool.sourceLabel}) успешно инициализировал SoftAP (AP-ENABLED на CH $targetCh)"
+            BinaryRunner.hasLinkerFailure(combined) ->
+              BinaryRunner.formatLinkerFailureMessage("hostapd", combined)
+            combined.contains("no IR", ignoreCase = true) || combined.contains("not allowed", ignoreCase = true) ->
+              "hostapd отклонён регулятором для канала $targetCh (no IR / DFS)"
+            else ->
+              "hostapd завершился с ошибкой: ${hRes.stderr.ifBlank { hRes.stdout }.lineSequence().lastOrNull().orEmpty()}"
+          }
         }
       } else {
-        hostapdNote = "Системный hostapd не найден — проверено переключение nl80211 в type AP"
+        hostapdNote = "Бинарник hostapd не найден (jniLibs / assets / система) — проверено переключение nl80211 в type AP"
       }
 
       val outcome = when {
@@ -370,7 +384,13 @@ class ModeTestEngine(
         updatedMode = "managed",
       )
     } finally {
-      shellExecutor.executeRoot("pkill -INT hostapd 2>/dev/null || true; rm -f $tempConfPath", timeoutMs = 2_000L)
+      shellExecutor.executeRoot(
+        "pkill -INT -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -INT hostapd 2>/dev/null || killall -INT libhostapd.so 2>/dev/null || true; " +
+          "sleep 0.2; " +
+          "pkill -KILL -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -KILL hostapd 2>/dev/null || true; " +
+          "rm -f $tempConfPath",
+        timeoutMs = 2_500L,
+      )
       val restored = safeManagedRestorer.restoreManaged(
         iface = iface,
         iwTool = iwTool,

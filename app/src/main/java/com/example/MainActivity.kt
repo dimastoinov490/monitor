@@ -195,6 +195,7 @@ fun MonitorTesterScreen(
               HardwareInfoCard(
                 hardware = uiState.hardware,
                 aireplayTool = uiState.tools["aireplay-ng"],
+                hostapdTool = uiState.tools["hostapd"],
                 selectedMode = uiState.selectedMode,
                 activeMode = uiState.activeInterfaceMode,
                 selectedBand = uiState.selectedBand,
@@ -290,6 +291,7 @@ fun MonitorTesterScreen(
               HardwareInfoCard(
                 hardware = uiState.hardware,
                 aireplayTool = uiState.tools["aireplay-ng"],
+                hostapdTool = uiState.tools["hostapd"],
                 selectedMode = uiState.selectedMode,
                 activeMode = uiState.activeInterfaceMode,
                 selectedBand = uiState.selectedBand,

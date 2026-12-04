@@ -60,8 +60,17 @@ class CapabilityAndBandDetector(
       )
     }
 
-    logger?.logBefore("Поиск утилит (iw, ip, tcpdump, ethtool, aireplay-ng)")
+    logger?.logBefore("Поиск утилит (iw, ip, tcpdump, ethtool, aireplay-ng, hostapd)")
     val tools = resolveTools()
+    tools.values.forEach { tool ->
+      val missing = tool.missingSharedLib
+      if (!missing.isNullOrBlank()) {
+        logger?.logNote(
+          "Проблема линковки ${tool.name} (${tool.sourceLabel}): не найдена библиотека \"$missing\"",
+          isError = true,
+        )
+      }
+    }
 
     val modelRes = shellExecutor.executeRoot(
       "echo \"\$(getprop ro.product.manufacturer) \$(getprop ro.product.model)\" && uname -r",
@@ -317,6 +326,10 @@ class CapabilityAndBandDetector(
     val aireplayResolution = binaryExtractor.resolveAireplay(shellExecutor)
     if (aireplayResolution.toolLocation != null) {
       tools["aireplay-ng"] = aireplayResolution.toolLocation
+    }
+    val hostapdResolution = binaryExtractor.resolveHostapd(shellExecutor)
+    if (hostapdResolution.toolLocation != null) {
+      tools["hostapd"] = hostapdResolution.toolLocation
     }
     return tools
   }

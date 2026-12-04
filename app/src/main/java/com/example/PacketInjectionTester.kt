@@ -57,6 +57,22 @@ class PacketInjectionTester(
 
     logger?.logNote("Найден aireplay-ng (${binary.sourceLabel}): ${binary.path}")
 
+    val missingLib = binary.missingSharedLib
+    if (!missingLib.isNullOrBlank()) {
+      val msg = BinaryRunner.formatLinkerFailureMessage(
+        binaryName = "aireplay-ng",
+        output = "CANNOT LINK EXECUTABLE: library \"$missingLib\" not found",
+      )
+      logger?.logNote(msg, isError = true)
+      return InjectionTestResult(
+        status = InjectionStatus.TIMEOUT_OR_ERROR,
+        summary = msg,
+        rawOutput = msg,
+        binarySource = binary.sourceLabel,
+        binaryPath = binary.path,
+      )
+    }
+
     if (!isMonitorMode) {
       val msg = "Невозможно проверить инъекцию: интерфейс $iface не находится в Monitor Mode."
       logger?.logNote(msg, isError = true)
@@ -101,26 +117,39 @@ class PacketInjectionTester(
         val combinedOutput = listOf(res.stdout, res.stderr)
           .filter { it.isNotBlank() }
           .joinToString("\n")
-        val parsed = WifiHardwareParser.parseAireplayTest(combinedOutput)
 
-        val status = when {
-          parsed.injectionWorking -> InjectionStatus.WORKING
-          parsed.driverOrFirmwareBlocked -> InjectionStatus.BLOCKED_BY_DRIVER
-          else -> InjectionStatus.BLOCKED_BY_DRIVER
+        if (BinaryRunner.hasLinkerFailure(combinedOutput)) {
+          val linkerMsg = BinaryRunner.formatLinkerFailureMessage("aireplay-ng", combinedOutput)
+          logger?.logNote(linkerMsg, isError = true)
+          InjectionTestResult(
+            status = InjectionStatus.TIMEOUT_OR_ERROR,
+            summary = linkerMsg,
+            rawOutput = combinedOutput,
+            binarySource = binary.sourceLabel,
+            binaryPath = binary.path,
+          )
+        } else {
+          val parsed = WifiHardwareParser.parseAireplayTest(combinedOutput)
+          val status = when {
+            parsed.injectionWorking -> InjectionStatus.WORKING
+            parsed.driverOrFirmwareBlocked -> InjectionStatus.BLOCKED_BY_DRIVER
+            else -> InjectionStatus.BLOCKED_BY_DRIVER
+          }
+          InjectionTestResult(
+            status = status,
+            summary = parsed.summary,
+            rawOutput = combinedOutput,
+            binarySource = binary.sourceLabel,
+            binaryPath = binary.path,
+          )
         }
-        InjectionTestResult(
-          status = status,
-          summary = parsed.summary,
-          rawOutput = combinedOutput,
-          binarySource = binary.sourceLabel,
-          binaryPath = binary.path,
-        )
       }
     } finally {
-      // Обязательная очистка процесса aireplay-ng после теста
+      // Обязательная очистка процесса aireplay-ng / libaireplay-ng.so после теста
       shellExecutor.executeRoot(
-        "pkill -INT -f \"aireplay-ng.*$iface\" 2>/dev/null || killall -INT aireplay-ng 2>/dev/null || true; " +
-          "pkill -KILL -f \"aireplay-ng.*$iface\" 2>/dev/null || true",
+        "pkill -INT -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || " +
+          "killall -INT aireplay-ng 2>/dev/null || killall -INT libaireplay-ng.so 2>/dev/null || true; " +
+          "pkill -KILL -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || true",
         timeoutMs = 2_000L,
       )
     }

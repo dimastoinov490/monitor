@@ -33,16 +33,23 @@ data class ToolLocation(
   val path: String?,
   val sourceLabel: String,
   val chrootRoot: String? = null,
+  val ldLibraryPath: String? = null,
+  val missingSharedLib: String? = null,
 ) {
   val isAvailable: Boolean get() = !path.isNullOrBlank()
 
   fun formatInvocation(args: String): String {
     val resolvedPath = path ?: name
-    return if (chrootRoot != null) {
-      val relativeBinary = resolvedPath.removePrefix(chrootRoot)
-      "chroot $chrootRoot /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $relativeBinary $args"
-    } else {
-      "$resolvedPath $args"
+    val suffix = if (args.isNotBlank()) " $args" else ""
+    return when {
+      chrootRoot != null -> {
+        val relativeBinary = resolvedPath.removePrefix(chrootRoot)
+        "chroot $chrootRoot /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $relativeBinary$suffix"
+      }
+      !ldLibraryPath.isNullOrBlank() ->
+        "env LD_LIBRARY_PATH=\"$ldLibraryPath:\$LD_LIBRARY_PATH\" $resolvedPath$suffix"
+      else ->
+        "$resolvedPath$suffix"
     }
   }
 }
@@ -116,7 +123,7 @@ class RootExecutor(
       "/bin",
     )
 
-    val TARGET_TOOLS = listOf("iw", "ip", "tcpdump", "aireplay-ng", "ethtool")
+    val TARGET_TOOLS = listOf("iw", "ip", "tcpdump", "aireplay-ng", "hostapd", "ethtool")
   }
 
   override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
