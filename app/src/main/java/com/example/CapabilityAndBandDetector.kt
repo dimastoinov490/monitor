@@ -331,6 +331,14 @@ class CapabilityAndBandDetector(
     if (hostapdResolution.toolLocation != null) {
       tools["hostapd"] = hostapdResolution.toolLocation
     }
+    val aircrackResolution = binaryExtractor.resolveAircrack(shellExecutor)
+    if (aircrackResolution.toolLocation != null) {
+      tools["aircrack-ng"] = aircrackResolution.toolLocation
+    }
+    val airmonResolution = binaryExtractor.resolveAirmon(shellExecutor)
+    if (airmonResolution.toolLocation != null) {
+      tools["airmon-ng"] = airmonResolution.toolLocation
+    }
     return tools
   }
 }

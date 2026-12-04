@@ -30,6 +30,36 @@ interface BinaryExtractor {
       )
     }
   }
+
+  suspend fun resolveAircrack(shellExecutor: ShellExecutor): AireplayResolution {
+    val systemTool = shellExecutor.findTool("aircrack-ng")
+    return if (systemTool.isAvailable) {
+      AireplayResolution(
+        toolLocation = systemTool,
+        detailMessage = "Найден системный aircrack-ng (${systemTool.sourceLabel}): ${systemTool.path}",
+      )
+    } else {
+      AireplayResolution(
+        toolLocation = null,
+        detailMessage = AireplayManager.missingBinaryMessage("aircrack-ng", "libaircrack-ng.so"),
+      )
+    }
+  }
+
+  suspend fun resolveAirmon(shellExecutor: ShellExecutor): AireplayResolution {
+    val systemTool = shellExecutor.findTool("airmon-ng")
+    return if (systemTool.isAvailable) {
+      AireplayResolution(
+        toolLocation = systemTool,
+        detailMessage = "Найден системный airmon-ng (${systemTool.sourceLabel}): ${systemTool.path}",
+      )
+    } else {
+      AireplayResolution(
+        toolLocation = null,
+        detailMessage = AireplayManager.missingBinaryMessage("airmon-ng", "airmon-ng"),
+      )
+    }
+  }
 }
 
 object NoOpBinaryExtractor : BinaryExtractor {
@@ -144,11 +174,29 @@ class AireplayManager(
       shellExecutor = shellExecutor,
     )
 
+  override suspend fun resolveAircrack(shellExecutor: ShellExecutor): AireplayResolution =
+    resolveBundledBinary(
+      binaryName = "aircrack-ng",
+      jniCandidates = listOf("libaircrack-ng.so", "aircrack-ng"),
+      probeArg = "--help",
+      shellExecutor = shellExecutor,
+    )
+
+  override suspend fun resolveAirmon(shellExecutor: ShellExecutor): AireplayResolution =
+    resolveBundledBinary(
+      binaryName = "airmon-ng",
+      jniCandidates = emptyList(),
+      probeArg = "--help",
+      shellExecutor = shellExecutor,
+      isShellScript = true,
+    )
+
   private suspend fun resolveBundledBinary(
     binaryName: String,
     jniCandidates: List<String>,
     probeArg: String,
     shellExecutor: ShellExecutor,
+    isShellScript: Boolean = false,
   ): AireplayResolution = withContext(Dispatchers.IO) {
     val nativeDir = File(context.applicationInfo.nativeLibraryDir)
     val binDir = File(context.filesDir, "bin").apply { mkdirs() }
@@ -196,6 +244,7 @@ class AireplayManager(
       binDir = binDir,
       probeArg = probeArg,
       shellExecutor = shellExecutor,
+      isShellScript = isShellScript,
     )
     if (extracted != null) {
       if (extracted.missingLibrary == null) {
@@ -290,6 +339,7 @@ class AireplayManager(
     binDir: File,
     probeArg: String,
     shellExecutor: ShellExecutor,
+    isShellScript: Boolean = false,
   ): AireplayResolution? {
     val targetFile = File(binDir, binaryName)
 
@@ -332,7 +382,11 @@ class AireplayManager(
       ldLibraryPath = ldPath,
     )
 
-    val probeCmd = "${filesDirTool.formatInvocation(probeArg)} 2>&1; echo __EXIT:\$?"
+    val probeCmd = if (isShellScript) {
+      "sh -n \"${targetFile.absolutePath}\" 2>&1; echo __EXIT:\$?"
+    } else {
+      "${filesDirTool.formatInvocation(probeArg)} 2>&1; echo __EXIT:\$?"
+    }
     val execProbe = shellExecutor.executeRoot(probeCmd, timeoutMs = 3_000L)
     val probeOutput = execProbe.stdout + "\n" + execProbe.stderr
     val probeCode = execProbe.stdout.lineSequence()
@@ -341,9 +395,9 @@ class AireplayManager(
       ?.trim()
       ?.toIntOrNull() ?: 126
 
-    val isNoExec = probeCode == 126 && !BinaryRunner.hasLinkerFailure(probeOutput)
+    val isNoExec = !isShellScript && probeCode == 126 && !BinaryRunner.hasLinkerFailure(probeOutput)
     if (chmodRes.stdout.contains("OK") && !isNoExec) {
-      val missingLib = if (BinaryRunner.hasLinkerFailure(probeOutput)) {
+      val missingLib = if (!isShellScript && BinaryRunner.hasLinkerFailure(probeOutput)) {
         BinaryRunner.parseMissingSharedLibrary(probeOutput) ?: "unknown .so"
       } else {
         null

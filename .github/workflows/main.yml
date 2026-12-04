@@ -10,7 +10,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -25,21 +25,39 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Wi-Fi binaries & shared libraries (arm64-v8a)
+      - name: Prepare build tools and Android NDK
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq patchelf binutils curl dpkg python3 >/dev/null 2>&1 || true
-          chmod +x ./scripts/prepare_wifi_bins.sh
-          ./scripts/prepare_wifi_bins.sh
-          ls -lh app/src/main/jniLibs/arm64-v8a/ || true
+          sudo apt-get install -y -qq patchelf binutils curl dpkg python3 autoconf automake libtool pkg-config make
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          if [[ -z "${ANDROID_NDK_HOME:-}" || ! -d "${ANDROID_NDK_HOME:-}" ]]; then
+            NDK_FOUND="$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -Vr | head -n1 || true)"
+            if [[ -z "$NDK_FOUND" ]]; then
+              yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+              NDK_FOUND="$SDK_ROOT/ndk/28.2.13676358"
+            fi
+            echo "ANDROID_NDK_HOME=$NDK_FOUND" >> "$GITHUB_ENV"
+          fi
 
-      - name: Accept SDK licenses & build APK
+      - name: Prepare Wi-Fi binaries and shared libraries (arm64-v8a)
+        run: |
+          chmod +x ./scripts/prepare_wifi_bins.sh ./scripts/verify_apk_bins.sh
+          ./scripts/prepare_wifi_bins.sh
+          ls -lh app/src/main/jniLibs/arm64-v8a/
+          ls -lh app/src/main/assets/bin/arm64-v8a/
+
+      - name: Verify binaries, build APK, and run unit tests
         env:
           GRADLE_OPTS: "-Dorg.gradle.daemon=false"
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
           chmod +x ./gradlew
-          ./gradlew :app:checkAireplayBinaries assembleDebug --no-daemon --stacktrace
+          ./gradlew :app:checkAireplayBinaries assembleDebug testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Verify binaries and shared libraries inside built APK
+        run: |
+          APK_FILE="$(find app/build/outputs/apk/debug -maxdepth 2 -name "*.apk" -type f | head -n1)"
+          ./scripts/verify_apk_bins.sh "$APK_FILE"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

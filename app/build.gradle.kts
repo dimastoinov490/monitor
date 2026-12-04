@@ -66,27 +66,52 @@ android {
 
 tasks.register("checkAireplayBinaries") {
   group = "verification"
-  description = "Checks whether aireplay-ng, hostapd, and shared .so dependencies are present in jniLibs or assets/bin."
+  description = "Verifies that aireplay-ng, aircrack-ng, airmon-ng, hostapd, and all required .so dependencies are present for arm64-v8a."
   val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs").asFile
   val assetsBinDir = layout.projectDirectory.dir("src/main/assets/bin").asFile
   doLast {
-    val abis = listOf("arm64-v8a", "armeabi-v7a")
-    val aireplayJni = abis.filter { jniLibsDir.resolve("$it/libaireplay-ng.so").exists() }
-    val hostapdJni = abis.filter { jniLibsDir.resolve("$it/libhostapd.so").exists() }
-    val aireplayAssets = abis.filter { assetsBinDir.resolve("$it/aireplay-ng").exists() }
-    val hostapdAssets = abis.filter { assetsBinDir.resolve("$it/hostapd").exists() }
-    val sharedLibsSummary = abis.associateWith { abi ->
-      val dir = jniLibsDir.resolve(abi)
-      dir.listFiles()?.map { it.name }?.sorted().orEmpty()
+    val abi = "arm64-v8a"
+    val requiredJniFiles = listOf(
+      "libaireplay-ng.so",
+      "libaircrack-ng.so",
+      "libhostapd.so",
+      "libnl-3.so",
+      "libnl-genl-3.so",
+      "libcrypto.so",
+      "libssl.so",
+      "libpcre.so",
+      "libsqlite3.so",
+      "libz.so",
+      "libc++_shared.so",
+    )
+    val requiredAssetFiles = listOf("aireplay-ng", "aircrack-ng", "airmon-ng", "hostapd")
+
+    val abiJniDir = jniLibsDir.resolve(abi)
+    val abiAssetsDir = assetsBinDir.resolve(abi)
+
+    val missingJni = requiredJniFiles.filter { name ->
+      val f = abiJniDir.resolve(name)
+      !f.exists() || f.length() == 0L
     }
-    println("aireplay-ng in jniLibs: ${aireplayJni.ifEmpty { listOf("none") }}")
-    println("hostapd in jniLibs: ${hostapdJni.ifEmpty { listOf("none") }}")
-    println("aireplay-ng in assets/bin: ${aireplayAssets.ifEmpty { listOf("none") }}")
-    println("hostapd in assets/bin: ${hostapdAssets.ifEmpty { listOf("none") }}")
-    println("jniLibs files per ABI: $sharedLibsSummary")
-    if (aireplayJni.isEmpty() && aireplayAssets.isEmpty()) {
-      println("Hint: run scripts/prepare_wifi_bins.sh or place libaireplay-ng.so, libhostapd.so, and .so deps into app/src/main/jniLibs/<abi>/")
+    val missingAssets = requiredAssetFiles.filter { name ->
+      val f = abiAssetsDir.resolve(name)
+      !f.exists() || f.length() == 0L
     }
+
+    val jniList = abiJniDir.listFiles()?.map { "${it.name} (${it.length()} B)" }?.sorted().orEmpty()
+    val assetsList = abiAssetsDir.listFiles()?.map { "${it.name} (${it.length()} B)" }?.sorted().orEmpty()
+
+    println("jniLibs/$abi files: $jniList")
+    println("assets/bin/$abi files: $assetsList")
+
+    if (missingJni.isNotEmpty() || missingAssets.isNotEmpty()) {
+      throw GradleException(
+        "Missing required $abi Wi-Fi binaries/libraries! " +
+          "Missing jniLibs/$abi: $missingJni; Missing assets/bin/$abi: $missingAssets. " +
+          "Run ./scripts/prepare_wifi_bins.sh first.",
+      )
+    }
+    println("checkAireplayBinaries ($abi): PASSED")
   }
 }
 

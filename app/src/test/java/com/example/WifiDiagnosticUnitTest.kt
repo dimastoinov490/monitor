@@ -805,4 +805,51 @@ class WifiDiagnosticUnitTest {
     assertTrue(executed.any { it.contains("LD_LIBRARY_PATH=") && it.contains("libhostapd.so -dd") })
     assertTrue(executed.any { it.contains("pkill -INT") && it.contains("libhostapd") })
   }
+
+  @Test
+  fun `capabilityDetector resolves bundled aireplay hostapd aircrack and airmon with LD_LIBRARY_PATH`() = runTest {
+    val fakeShell = object : ShellExecutor {
+      override suspend fun executeRoot(command: String, timeoutMs: Long): ShellResult =
+        ShellResult(command, "", "", 0)
+
+      override fun startStreamingRoot(
+        scope: CoroutineScope,
+        command: String,
+        onStdoutLine: suspend (String) -> Unit,
+        onStderrLine: suspend (String) -> Unit,
+        onExit: suspend (Int) -> Unit,
+      ): StreamingProcessHandle = object : StreamingProcessHandle {
+        override val isActive: Boolean = false
+        override suspend fun stop() = Unit
+      }
+
+      override suspend fun findTool(toolName: String): ToolLocation =
+        ToolLocation(toolName, "/system/bin/$toolName", "/system/bin")
+
+      override suspend fun findDiagnosticTools(): Map<String, ToolLocation> =
+        RootExecutor.TARGET_TOOLS.associateWith { findTool(it) }
+    }
+
+    val ld = "/data/app/lib/arm64:/data/user/0/app/files/bin"
+    val extractor = object : BinaryExtractor {
+      override suspend fun resolveAireplay(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(ToolLocation("aireplay-ng", "/data/app/lib/arm64/libaireplay-ng.so", "jniLibs", ldLibraryPath = ld), "OK")
+
+      override suspend fun resolveHostapd(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(ToolLocation("hostapd", "/data/app/lib/arm64/libhostapd.so", "jniLibs", ldLibraryPath = ld), "OK")
+
+      override suspend fun resolveAircrack(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(ToolLocation("aircrack-ng", "/data/app/lib/arm64/libaircrack-ng.so", "jniLibs", ldLibraryPath = ld), "OK")
+
+      override suspend fun resolveAirmon(shellExecutor: ShellExecutor): AireplayResolution =
+        AireplayResolution(ToolLocation("airmon-ng", "/data/user/0/app/files/bin/airmon-ng", "filesDir (assets)", ldLibraryPath = ld), "OK")
+    }
+
+    val tools = CapabilityAndBandDetector(fakeShell, extractor).resolveTools()
+    assertEquals("/data/app/lib/arm64/libaireplay-ng.so", tools["aireplay-ng"]?.path)
+    assertEquals("/data/app/lib/arm64/libhostapd.so", tools["hostapd"]?.path)
+    assertEquals("/data/app/lib/arm64/libaircrack-ng.so", tools["aircrack-ng"]?.path)
+    assertEquals("/data/user/0/app/files/bin/airmon-ng", tools["airmon-ng"]?.path)
+    assertEquals(ld, tools["aircrack-ng"]?.ldLibraryPath)
+  }
 }
