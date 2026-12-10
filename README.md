@@ -4,14 +4,11 @@ Android-приложение (`minSdk 26+`, Kotlin + Jetpack Compose, Material 3
 
 ## Возможности
 - **Адаптивная проверка совместимости (`CompatibilityChecker`)**: определяет встроенный Wi-Fi интерфейс (исключая USB OTG / RNDIS), `ifindex`, драйвер/чипсет, версию ядра, режимы/каналы `iw phy` и динамически находит sysfs-параметры (например, `/sys/module/wlan/parameters/con_mode`).
-- **Безопасный каскадный возврат (`MonitorModeController`)**: блокировка параллельных переключений (`Mutex` + `AtomicBoolean`), сброс журнала шагов на диск (`fsync`) перед опасными командами и 6-шаговый выход с паузами:
-  1. Остановка сканеров и дочерних процессов (`tcpdump`, `aireplay-ng`) через `SIGINT`/`SIGKILL`.
-  2. Перевод затронутых беспроводных интерфейсов в `DOWN` (`ip link set dev <iface> down`).
-  3. Переключение `iw dev <iface> set type managed`.
-  4. Сброс `con_mode` в `0` (при наличии параметра) + стабилизационная пауза `800–1000 мс` под смену `ifindex`.
-  5. Подтверждение `managed` в `iw dev` и поднятие интерфейса (`ip link set dev <iface> up`).
-  6. Включение системного стека Android (`svc wifi enable` / `cmd wifi set-wifi-enabled enabled`).
-- **Живой 802.11 сканер (`WifiMonitorScanner`)**: парсинг BSSID, SSID (включая скрытые), канала/частоты (`2.4 / 5 GHz`), RSSI (`dBm`) и шифрования (`Open / WEP / WPA / WPA2 / WPA3`) с фильтрацией, сортировкой и фиксацией канала.
+- **Безопасный каскадный возврат (`MonitorModeController`)**: блокировка параллельных переключений (`Mutex` + `AtomicBoolean`), сброс журнала шагов на диск (`fsync`) перед опасными командами. Выход из Monitor Mode двухступенчатый:
+  1. **Плавный выход (основной путь)**: остановка `tcpdump`/`aireplay-ng`/`hostapd`/`wash`/`reaver`/`aircrack-ng` (`SIGINT`, пауза 500 мс, `SIGKILL` остатков) → `DOWN` → `iw dev <iface> set type managed` → `UP` → проверка `managed` и флага `UP`, затем мягкое `svc wifi enable`. Драйвер не перезагружается: нет `svc wifi disable/enable` пары, нет `ip addr flush` и нет удаления `p2p0`/`wlan1` — именно эти шаги вызывали повторную инициализацию драйвера (icnss/qcacld) и панику ядра с выключением телефона.
+  2. **Полный каскад (только если плавный выход не удался)**: 6 шагов с возвратом `con_mode`, `svc wifi disable → enable` и увеличенными паузами `1200–1500 мс`.
+- **Живой 802.11 сканер (`WifiMonitorScanner`)**: парсинг BSSID, SSID (включая скрытые), канала/частоты (`2.4 / 5 GHz`), RSSI (`dBm`) и защиты, которую объявляет роутер: `Open`, `WEP`, `WPA-PSK`, `WPA2-PSK`, `WPA/WPA2`, `WPA3-SAE`, `WPA2/WPA3`, `OWE`, `WPA2-Enterprise (802.1X)`. Дополнительно показываются шифр (`CCMP`/`TKIP`/`GCMP`), способ ключа (`PSK`/`SAE`/`802.1X`) и метка `WPS включён` для сетей из WPS-скана. Есть строка-сводка по всем найденным сетям.
+- **Раздел «О программе» (`AboutSection`)**: версия и пакет приложения, версия Android и модель, `ifindex`, драйвер, чипсет, прошивка, MAC, ядро, путь `con_mode`, диапазоны, режимы и каналы чипа, пути найденных инструментов и их состояние.
 - **Интеграция `aireplay-ng` (`AireplayManager` + `PacketInjectionTester`)**: поиск по приоритету `nativeLibraryDir/libaireplay-ng.so` → `filesDir/bin/aireplay-ng` (из `assets/bin/<abi>/aireplay-ng` с `chmod 0755`) → системные пути (`Termux`, `NetHunter chroot`, `/system/bin`, `/system/xbin`).
 
 ## Встраивание бинарника `aireplay-ng` в APK

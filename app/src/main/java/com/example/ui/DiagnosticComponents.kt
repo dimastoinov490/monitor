@@ -824,6 +824,7 @@ fun MonitorNetworksSection(
   onSortOrderChange: (NetworkSortOrder) -> Unit,
   onToggleHoppingPause: () -> Unit,
   onToggleChannelLock: (Int?) -> Unit,
+  wpsEnabledBssids: Set<String> = emptySet(),
   modifier: Modifier = Modifier,
 ) {
   val diagColors = LocalDiagnosticColors.current
@@ -1037,10 +1038,14 @@ fun MonitorNetworksSection(
         }
       } else {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          if (scanner.allNetworks.isNotEmpty()) {
+            SecuritySummaryLine(networks = scanner.allNetworks, wpsEnabledBssids = wpsEnabledBssids)
+          }
           scanner.visibleNetworks.forEach { net ->
             ScannedNetworkRow(
               network = net,
               isChannelLocked = scanner.lockedChannel != null && scanner.lockedChannel == net.channel,
+              hasWps = wpsEnabledBssids.contains(net.bssid),
               onLockChannel = { ch -> onToggleChannelLock(ch) },
             )
           }
@@ -1050,10 +1055,47 @@ fun MonitorNetworksSection(
   }
 }
 
+/** Короткая сводка: какие типы защиты встречаются в эфире и у скольких сетей включён WPS. */
+@Composable
+private fun SecuritySummaryLine(
+  networks: List<ScannedWifiNetwork>,
+  wpsEnabledBssids: Set<String>,
+) {
+  val counts = networks.groupingBy { it.encryption }.eachCount()
+  val order = listOf(
+    WifiEncryptionType.WPA3,
+    WifiEncryptionType.WPA2_WPA3,
+    WifiEncryptionType.WPA2,
+    WifiEncryptionType.WPA_WPA2,
+    WifiEncryptionType.ENTERPRISE,
+    WifiEncryptionType.OWE,
+    WifiEncryptionType.WPA,
+    WifiEncryptionType.WEP,
+    WifiEncryptionType.OPEN,
+  )
+  val parts = order.mapNotNull { type ->
+    val n = counts[type] ?: return@mapNotNull null
+    "${type.label}: $n"
+  }
+  val wpsCount = networks.count { wpsEnabledBssids.contains(it.bssid) }
+  if (parts.isEmpty() && wpsCount == 0) return
+  Text(
+    text = buildString {
+      append("Защита в эфире — ")
+      append(parts.joinToString(" · ").ifBlank { "нет данных" })
+      if (wpsCount > 0) append(" · WPS включён: $wpsCount")
+    },
+    style = MaterialTheme.typography.labelSmall,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier = Modifier.testTag("security_summary"),
+  )
+}
+
 @Composable
 private fun ScannedNetworkRow(
   network: ScannedWifiNetwork,
   isChannelLocked: Boolean,
+  hasWps: Boolean,
   onLockChannel: (Int?) -> Unit,
 ) {
   val diagColors = LocalDiagnosticColors.current
@@ -1151,6 +1193,21 @@ private fun ScannedNetworkRow(
           background = encBg,
         )
       }
+
+      Text(
+        text = buildString {
+          append("Защита: ")
+          append(network.encryption.securityLabel)
+          network.cipher?.let { append(" · шифр $it") }
+          network.akm?.let { append(" · ключ $it") }
+          append(if (hasWps) " · WPS включён" else " · WPS не виден")
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.testTag("network_security_detail"),
+      )
     }
   }
 }

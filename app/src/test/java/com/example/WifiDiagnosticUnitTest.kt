@@ -70,6 +70,31 @@ class WifiDiagnosticUnitTest {
   }
 
   @Test
+  fun `detectSecurity recognises WPA3 mixed OWE and enterprise from beacon text`() {
+    val mixed = WifiHardwareParser.detectSecurity("Beacon (Home) CH: 6, PRIVACY [WPA2] [SAE] [PSK] CCMP")
+    assertEquals(WifiEncryptionType.WPA2_WPA3, mixed.type)
+    assertEquals("CCMP", mixed.cipher)
+    assertEquals("SAE + PSK", mixed.akm)
+
+    val owe = WifiHardwareParser.detectSecurity("Beacon (Cafe) CH: 1, [OWE] GCMP")
+    assertEquals(WifiEncryptionType.OWE, owe.type)
+    assertEquals("OWE", owe.akm)
+
+    val enterprise = WifiHardwareParser.detectSecurity("Beacon (Office) CH: 11, PRIVACY [WPA2] [802.1X] CCMP")
+    assertEquals(WifiEncryptionType.ENTERPRISE, enterprise.type)
+    assertTrue(enterprise.isEnterprise)
+    assertEquals("802.1X", enterprise.akm)
+
+    val legacy = WifiHardwareParser.detectSecurity("Beacon (Old) CH: 3, [WPA] [TKIP]")
+    assertEquals(WifiEncryptionType.WPA, legacy.type)
+    assertEquals("TKIP", legacy.cipher)
+
+    val open = WifiHardwareParser.detectSecurity("Beacon (Free) CH: 9")
+    assertEquals(WifiEncryptionType.OPEN, open.type)
+    assertEquals("Открытая сеть · без пароля", open.type.securityLabel)
+  }
+
+  @Test
   fun `parseTcpdump80211Line parses BSSID SSID channel RSSI and encryption types`() {
     val wpa2Line =
       "12:01:10.123456 2437 MHz 11b -54dBm signal antenna 0 BSSID:aa:bb:cc:dd:ee:ff DA:ff:ff:ff:ff:ff:ff SA:aa:bb:cc:dd:ee:ff Beacon (Home_2G) [1.0* 2.0*] ESS CH: 6, PRIVACY [WPA2]"
@@ -326,18 +351,22 @@ class WifiDiagnosticUnitTest {
     assertEquals(1, state.scannedNetworks.size)
     assertEquals("Redmi_AP", state.scannedNetworks.first().ssid)
 
+    val commandsBeforeRestore = executedCommands.size
     vm.restoreManagedMode()
     advanceUntilIdle()
+    val restoreCommands = executedCommands.drop(commandsBeforeRestore)
     assertFalse(monitorActive)
-    assertEquals(0, conMode)
-    assertEquals(20, vm.uiState.value.hardware.ifIndex)
+    // Мягкий выход не пересоздаёт netdev, поэтому ifindex остаётся 19 (20 бывает только после сброса драйвера)
+    assertEquals(19, vm.uiState.value.hardware.ifIndex)
     assertEquals("managed", vm.uiState.value.hardware.currentMode)
-    assertTrue(executedCommands.any { it.contains("echo 0 >") })
-    assertTrue(executedCommands.any { it.contains("svc wifi enable") })
+    // Плавный выход не пишет con_mode и не перезагружает Wi-Fi стек
+    assertFalse(restoreCommands.any { it.contains("echo 0 >") })
+    assertFalse(restoreCommands.any { it.contains("svc wifi disable") })
+    assertTrue(restoreCommands.any { it.contains("svc wifi enable") })
   }
 
   @Test
-  fun `monitorModeController executes strict 6-step cascade and records crash journal`() = runTest {
+  fun `monitorModeController exits monitor mode smoothly without reloading the driver`() = runTest {
     val executed = mutableListOf<String>()
     val syncedSteps = mutableListOf<String>()
     var journalFinished = false
@@ -399,22 +428,20 @@ class WifiDiagnosticUnitTest {
     )
 
     assertTrue(res.success)
+    assertEquals("managed", res.currentMode)
     assertTrue(journalFinished)
-    assertEquals(6, syncedSteps.size)
-    assertTrue(syncedSteps[0].contains("[1/6]"))
-    assertTrue(syncedSteps[3].contains("[4/6]"))
-    assertTrue(syncedSteps[5].contains("[6/6]"))
+    assertTrue(syncedSteps.any { it.contains("Мягкий выход") })
 
-    val p2pDownIdx = executed.indexOfFirst { it.contains("link set dev p2p0 down") }
     val wlanDownIdx = executed.indexOfFirst { it.contains("link set dev wlan0 down") }
-    val conResetIdx = executed.indexOfFirst { it.contains("echo 0 >") }
+    val managedIdx = executed.indexOfFirst { it.contains("set type managed") }
     val wlanUpIdx = executed.indexOfFirst { it.contains("link set dev wlan0 up") }
-    val svcEnableIdx = executed.indexOfFirst { it.contains("svc wifi enable") }
 
-    assertTrue(p2pDownIdx >= 0 && wlanDownIdx > p2pDownIdx)
-    assertTrue(conResetIdx > wlanDownIdx)
-    assertTrue(wlanUpIdx > conResetIdx)
-    assertTrue(svcEnableIdx > wlanUpIdx)
+    assertTrue(wlanDownIdx >= 0 && managedIdx > wlanDownIdx && wlanUpIdx > managedIdx)
+    // Плавный выход не трогает con_mode, не отключает Wi-Fi стек и не удаляет p2p0
+    assertFalse(executed.any { it.contains("echo 0 >") })
+    assertFalse(executed.any { it.contains("svc wifi disable") })
+    assertFalse(executed.any { it.contains("link set dev p2p0 down") })
+    assertTrue(executed.any { it.contains("svc wifi enable") })
   }
 
   @Test

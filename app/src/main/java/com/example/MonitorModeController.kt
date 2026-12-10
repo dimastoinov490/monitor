@@ -33,6 +33,15 @@ data class RestoreManagedResult(
   val failureJournal: String? = null,
 )
 
+/** Результат мягкого (плавного) выхода из Monitor Mode без сброса драйвера. */
+private data class SoftExitOutcome(
+  val success: Boolean,
+  val mode: String,
+  val ifIndex: Int?,
+  val wifiEnabled: Boolean,
+  val detail: String,
+)
+
 /**
  * Синхронный журнал опасных этапов с принудительным flush + fsync на диск,
  * чтобы при внезапной перезагрузке/kernel panic/сбое шага в приложении оставался точный след:
@@ -376,7 +385,7 @@ class MonitorModeController(
 
     try {
       crashLogSink.clearJournal()
-      val result = withTimeoutOrNull(35_000L) {
+      val result = withTimeoutOrNull(70_000L) {
         // Шаг 1: Остановка сканера каналов и всех дочерних процессов захвата/инъекции/AP
         lastStepLabel = "Каскад [1/6]"
         logAndSync(
@@ -386,8 +395,42 @@ class MonitorModeController(
         stopActiveProcesses()
         preSwitchCleanup?.invoke()
         terminateAllWirelessChildProcesses(iface, lastStepLabel, logger)
+        // Пауза стабилизации: даём драйверу освободить очереди после SIGINT/SIGKILL
+        delay(500L)
 
-        // Шаг 2: Перевод wlan0 и вспомогательных интерфейсов (wlan1, p2p0) в DOWN + пауза 900 мс для icnss
+        // Мягкий (плавный) выход первым шагом: только DOWN -> managed -> UP.
+        // Без svc wifi disable/enable, без ip addr flush и без удаления виртуальных интерфейсов —
+        // именно эти шаги вызывают повторную инициализацию драйвера (icnss/qcacld) и панику ядра.
+        lastStepLabel = "Мягкий выход [1/3]"
+        logAndSync("$lastStepLabel: плавный возврат $iface в managed без перезагрузки драйвера и Wi-Fi стека", logger)
+        val softExit = softRestoreToManaged(
+          iface = iface,
+          iwTool = iwTool,
+          ipTool = ipTool,
+          logger = logger,
+          stepLabel = lastStepLabel,
+          onCommand = { cmd -> lastCommand = cmd },
+        )
+        if (softExit.success) {
+          crashLogSink.markCascadeFinished()
+          logger?.logNote(
+            "Плавный выход выполнен: $iface в режиме ${softExit.mode} (UP, ifindex=${softExit.ifIndex ?: "—"}), драйвер и Wi-Fi стек не перезагружались",
+          )
+          return@withTimeoutOrNull RestoreManagedResult(
+            success = true,
+            currentMode = softExit.mode,
+            currentIfIndex = softExit.ifIndex,
+            summary = "Интерфейс $iface плавно возвращён в режим ${softExit.mode} (UP) без перезагрузки Wi-Fi стека. ${softExit.detail}".trim(),
+            failureJournal = null,
+          )
+        }
+        logger?.logNote(
+          "Мягкий выход не удался (${softExit.detail}) — переход к полному каскадному сбросу",
+          isError = true,
+        )
+        lastStepLabel = "Каскад [1/6]"
+
+        // Шаг 2: Перевод wlan0 и вспомогательных интерфейсов (wlan1, p2p0) в DOWN + пауза 1200 мс для icnss
         lastStepLabel = "Каскад [2/6]"
         val affectedIfaces = discoverAffectedWirelessInterfaces(primaryIface = iface)
         logAndSync(
@@ -408,9 +451,9 @@ class MonitorModeController(
             recordCommandError(lastStepLabel, downRes)
           }
         }
-        delay(900L)
+        delay(1200L)
 
-        // Шаг 3: Если интерфейс не в managed, мягкое переключение типа на managed через iw + 400 мс
+        // Шаг 3: Если интерфейс не в managed, мягкое переключение типа на managed через iw + 700 мс
         lastStepLabel = "Каскад [3/6]"
         val iwBeforeRes = if (iwTool?.isAvailable == true) {
           shellExecutor.executeRoot(iwTool.formatInvocation("dev"), timeoutMs = 3_500L)
@@ -440,10 +483,10 @@ class MonitorModeController(
             lastErrorResult = managedRes
             recordCommandError(lastStepLabel, managedRes)
           }
-          delay(400L)
+          delay(700L)
         } else {
-          logAndSync("$lastStepLabel: Интерфейс $iface уже имеет тип ${currentReportedType ?: "managed"} — пропуск (пауза 400 мс)", logger)
-          delay(400L)
+          logAndSync("$lastStepLabel: Интерфейс $iface уже имеет тип ${currentReportedType ?: "managed"} — пропуск (пауза 700 мс)", logger)
+          delay(700L)
         }
 
         // Шаг 4: Возврат sysfs con_mode в исходное значение (сохранённое до monitor, по умолчанию 0) + пауза 900 мс
@@ -454,7 +497,7 @@ class MonitorModeController(
           val conCmd = "echo $targetConValue > \"$effectiveConModePath\""
           lastCommand = conCmd
           logAndSync(
-            "$lastStepLabel: Возврат $effectiveConModePath=$targetConValue ($conCmd) и стабилизация netdev (900 мс)",
+            "$lastStepLabel: Возврат $effectiveConModePath=$targetConValue в состоянии DOWN ($conCmd) и стабилизация netdev (1200 мс)",
             logger,
           )
           val conResetRes = shellExecutor.executeRoot(conCmd, timeoutMs = 4_000L)
@@ -463,7 +506,7 @@ class MonitorModeController(
             lastErrorResult = conResetRes
             recordCommandError(lastStepLabel, conResetRes)
           }
-          delay(900L)
+          delay(1200L)
         } else {
           logAndSync("$lastStepLabel: sysfs con_mode отсутствует — пропуск (стандартный cfg80211)", logger)
         }
@@ -516,15 +559,15 @@ class MonitorModeController(
 
         // Шаг 6: Перезапуск Android Wi-Fi стека (svc wifi disable -> пауза 700 мс -> svc wifi enable) + финальная проверка
         lastStepLabel = "Каскад [6/6]"
-        lastCommand = "svc wifi disable && sleep 0.7 && svc wifi enable"
+        lastCommand = "svc wifi disable && sleep 1.2 && svc wifi enable"
         logAndSync(
-          "$lastStepLabel: Перезапуск Android Wi-Fi стека (svc wifi disable, пауза 700 мс, svc wifi enable)",
+          "$lastStepLabel: Перезапуск Android Wi-Fi стека (svc wifi disable, пауза 1200 мс, svc wifi enable)",
           logger,
         )
         val svcOff = shellExecutor.executeRoot("svc wifi disable", timeoutMs = 4_000L)
         logger?.logAfter(svcOff, stepLabel = lastStepLabel)
         shellExecutor.executeRoot("cmd wifi set-wifi-enabled disabled 2>/dev/null || true", timeoutMs = 2_500L)
-        delay(700L)
+        delay(1200L)
 
         lastCommand = "svc wifi enable"
         val svcOn = shellExecutor.executeRoot("svc wifi enable", timeoutMs = 4_500L)
@@ -535,7 +578,7 @@ class MonitorModeController(
         }
         val cmdOn = shellExecutor.executeRoot("cmd wifi set-wifi-enabled enabled 2>/dev/null || true", timeoutMs = 3_500L)
         logger?.logAfter(cmdOn, stepLabel = lastStepLabel)
-        delay(700L)
+        delay(1500L)
 
         // Финальная верификация: type == managed, флаг UP, Android Wi-Fi стек включён
         var isManagedConfirmed = iwTool?.isAvailable != true
@@ -672,6 +715,110 @@ class MonitorModeController(
     summary = "Операция уже выполняется (защита от повторного параллельного запуска каскада).",
   )
 
+  /**
+   * Плавный выход из Monitor Mode без сброса драйвера:
+   * 1) DOWN интерфейса и пауза 400 мс;
+   * 2) `iw dev <iface> set type managed` и пауза 700 мс;
+   * 3) UP с паузой 800 мс и двукратной проверкой состояния;
+   * 4) мягкое включение Wi-Fi стека (`svc wifi enable` без предварительного disable).
+   * Никаких `svc wifi disable`, `ip addr flush` и удаления виртуальных интерфейсов —
+   * они вызывают повторную инициализацию драйвера и панику ядра (icnss/qcacld).
+   */
+  private suspend fun softRestoreToManaged(
+    iface: String,
+    iwTool: ToolLocation?,
+    ipTool: ToolLocation?,
+    logger: DiagnosticLogger?,
+    stepLabel: String,
+    onCommand: (String) -> Unit,
+  ): SoftExitOutcome {
+    if (iwTool?.isAvailable != true) {
+      return SoftExitOutcome(false, "unknown", null, false, "iw недоступен — мягкий выход невозможен")
+    }
+
+    // 1. DOWN
+    val downCmd = if (ipTool?.isAvailable == true) {
+      ipTool.formatInvocation("link set dev $iface down")
+    } else {
+      "ifconfig $iface down"
+    }
+    onCommand(downCmd)
+    logAndSync("Мягкий выход [2/3]: DOWN $iface ($downCmd), пауза 400 мс", logger)
+    val downRes = shellExecutor.executeRoot(downCmd, timeoutMs = 4_000L)
+    logger?.logAfter(downRes, stepLabel = stepLabel)
+    delay(400L)
+
+    // 2. Тип managed без перезагрузки драйвера
+    val setManagedCmd = iwTool.formatInvocation("dev $iface set type managed")
+    onCommand(setManagedCmd)
+    logAndSync("Мягкий выход [2/3]: $setManagedCmd (драйвер не перезагружается), пауза 700 мс", logger)
+    val managedRes = shellExecutor.executeRoot(setManagedCmd, timeoutMs = 4_000L)
+    logger?.logAfter(managedRes, stepLabel = stepLabel)
+    delay(700L)
+
+    // 3. UP
+    val upCmd = if (ipTool?.isAvailable == true) {
+      ipTool.formatInvocation("link set dev $iface up")
+    } else {
+      "ifconfig $iface up"
+    }
+    onCommand(upCmd)
+    logAndSync("Мягкий выход [3/3]: UP $iface ($upCmd), пауза 800 мс", logger)
+    val upRes = shellExecutor.executeRoot(upCmd, timeoutMs = 4_000L)
+    logger?.logAfter(upRes, stepLabel = stepLabel)
+    delay(800L)
+
+    // 4. Проверка типа и флага UP (до двух попыток с паузой 400 мс)
+    var verifiedMode = "unknown"
+    var isUp = false
+    var ifIndex: Int? = null
+    repeat(2) { attempt ->
+      verifiedMode = verifyManagedAppearanceInIwDev(iface, iwTool, stepLabel, logger)
+      val ipLinkCmd = if (ipTool?.isAvailable == true) {
+        ipTool.formatInvocation("link show dev $iface")
+      } else {
+        "ifconfig $iface"
+      }
+      val ipLinkRes = shellExecutor.executeRoot(ipLinkCmd, timeoutMs = 3_000L)
+      if (attempt == 0) logger?.logAfter(ipLinkRes, stepLabel = stepLabel)
+      val sysfsProbe = shellExecutor.executeRoot(
+        "echo \"OPER=$([ -r /sys/class/net/$iface/operstate ] && cat /sys/class/net/$iface/operstate 2>/dev/null)\"; " +
+          "echo \"FLAGS=$([ -r /sys/class/net/$iface/flags ] && cat /sys/class/net/$iface/flags 2>/dev/null)\"; " +
+          "echo \"IFIDX=$([ -r /sys/class/net/$iface/ifindex ] && cat /sys/class/net/$iface/ifindex 2>/dev/null)\"",
+        timeoutMs = 2_000L,
+      )
+      isUp = WifiHardwareParser.evaluateInterfaceLinkStatus(
+        ipLinkOutput = ipLinkRes.stdout,
+        operState = extractTagValue(sysfsProbe.stdout, "OPER"),
+        sysfsFlagsHex = extractTagValue(sysfsProbe.stdout, "FLAGS"),
+      ).hasUpFlag
+      ifIndex = extractTagValue(sysfsProbe.stdout, "IFIDX")?.toIntOrNull() ?: ifIndex
+      if (verifiedMode.equals("managed", ignoreCase = true) && isUp) return@repeat
+      if (attempt == 0) delay(400L)
+    }
+
+    // 5. Мягкое включение Wi-Fi стека (без disable — драйвер не перезагружается)
+    val svcOn = shellExecutor.executeRoot("svc wifi enable", timeoutMs = 4_000L)
+    logger?.logAfter(svcOn, summaryNote = "мягкое включение Wi-Fi стека (без disable)", stepLabel = stepLabel)
+    val wifiProbe = shellExecutor.executeRoot(
+      "echo \"WIFI_ON=$(settings get global wifi_on 2>/dev/null)\"; cmd wifi status 2>/dev/null | head -n 3 || true",
+      timeoutMs = 2_500L,
+    )
+    logger?.logAfter(wifiProbe, stepLabel = stepLabel)
+    val wifiEnabled = evaluateWifiStackEnabled(
+      wifiProbeStdout = wifiProbe.stdout,
+      svcWifiEnableSucceeded = svcOn.isSuccess,
+    )
+
+    val success = verifiedMode.equals("managed", ignoreCase = true) && isUp
+    val detail = if (success) {
+      "con_mode не изменялся, виртуальные интерфейсы не удалялись, адреса не сбрасывались."
+    } else {
+      "тип=${verifiedMode}, UP=${if (isUp) "да" else "нет"}, Wi-Fi стек=${if (wifiEnabled) "включён" else "не подтверждён"}"
+    }
+    return SoftExitOutcome(success, verifiedMode, ifIndex, wifiEnabled, detail)
+  }
+
   private fun evaluateWifiStackEnabled(
     wifiProbeStdout: String,
     svcWifiEnableSucceeded: Boolean,
@@ -723,7 +870,8 @@ class MonitorModeController(
     val sigIntCmd =
       "pkill -INT -f \"tcpdump.*$iface\" 2>/dev/null || killall -INT tcpdump 2>/dev/null || true; " +
         "pkill -INT -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || killall -INT aireplay-ng 2>/dev/null || killall -INT libaireplay-ng.so 2>/dev/null || true; " +
-        "pkill -INT -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -INT hostapd 2>/dev/null || killall -INT libhostapd.so 2>/dev/null || true"
+        "pkill -INT -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -INT hostapd 2>/dev/null || killall -INT libhostapd.so 2>/dev/null || true; " +
+        "pkill -INT -f \"(wash|reaver|pixiewps|aircrack-ng)\" 2>/dev/null || true"
     val intRes = shellExecutor.executeRoot(sigIntCmd, timeoutMs = 3_000L)
     logger?.logAfter(intRes, stepLabel = stepLabel)
 
@@ -733,14 +881,15 @@ class MonitorModeController(
     // Проверяем оставшиеся процессы и добиваем через SIGKILL до полного отсутствия
     repeat(3) { attempt ->
       val aliveCheck = shellExecutor.executeRoot(
-        "pgrep -f \"(tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd).*$iface|tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd\" >/dev/null 2>&1 && echo ALIVE || echo DEAD",
+        "pgrep -f \"(tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd|wash|reaver|pixiewps|aircrack-ng).*$iface|tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd|wash|reaver|pixiewps|aircrack-ng\" >/dev/null 2>&1 && echo ALIVE || echo DEAD",
         timeoutMs = 1_500L,
       )
       if (!aliveCheck.stdout.contains("ALIVE")) return
       val killCmd =
         "pkill -KILL -f \"tcpdump.*$iface\" 2>/dev/null || killall -KILL tcpdump 2>/dev/null || true; " +
           "pkill -KILL -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || killall -KILL aireplay-ng 2>/dev/null || killall -KILL libaireplay-ng.so 2>/dev/null || true; " +
-          "pkill -KILL -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -KILL hostapd 2>/dev/null || killall -KILL libhostapd.so 2>/dev/null || true"
+          "pkill -KILL -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -KILL hostapd 2>/dev/null || killall -KILL libhostapd.so 2>/dev/null || true; " +
+          "pkill -KILL -f \"(wash|reaver|pixiewps|aircrack-ng)\" 2>/dev/null || true"
       val killRes = shellExecutor.executeRoot(killCmd, timeoutMs = 2_000L)
       logger?.logAfter(killRes, summaryNote = "SIGKILL оставшихся процессов (попытка ${attempt + 1})", stepLabel = stepLabel)
       delay(200L)

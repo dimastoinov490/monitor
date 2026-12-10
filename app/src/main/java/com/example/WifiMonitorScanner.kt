@@ -281,6 +281,9 @@ class WifiMonitorScanner(
         band = if (incoming.band != "—") incoming.band else existing.band,
         rssiDbm = incoming.rssiDbm ?: existing.rssiDbm,
         encryption = resolvedEnc,
+        cipher = incoming.cipher ?: existing.cipher,
+        akm = incoming.akm ?: existing.akm,
+        isEnterprise = incoming.isEnterprise || existing.isEnterprise,
         frameCount = existing.frameCount + 1,
         lastSeenMs = incoming.lastSeenMs,
       )

@@ -128,14 +128,21 @@ data class AireplayTestResult(
   val driverOrFirmwareBlocked: Boolean = false,
 )
 
-enum class WifiEncryptionType(val label: String) {
-  OPEN("Open"),
-  WEP("WEP"),
-  WPA("WPA"),
-  WPA2("WPA2"),
-  WPA_WPA2("WPA/WPA2"),
-  WPA3("WPA3"),
-  UNKNOWN("—"),
+/** Тип защиты, который роутер объявляет в beacon/probe response. */
+enum class WifiEncryptionType(
+  val label: String,
+  val securityLabel: String,
+) {
+  OPEN("Open", "Открытая сеть · без пароля"),
+  WEP("WEP", "WEP · устарело, ломается за минуты"),
+  WPA("WPA", "WPA-PSK · устарело"),
+  WPA2("WPA2", "WPA2-PSK"),
+  WPA_WPA2("WPA/WPA2", "WPA-PSK + WPA2-PSK"),
+  WPA3("WPA3", "WPA3-SAE"),
+  WPA2_WPA3("WPA2/WPA3", "WPA2-PSK + WPA3-SAE"),
+  OWE("OWE", "OWE · без пароля, но с шифрованием"),
+  ENTERPRISE("WPA2-EAP", "WPA2-Enterprise · вход по логину (802.1X)"),
+  UNKNOWN("—", "Защита не определена"),
 }
 
 data class ScannedWifiNetwork(
@@ -147,8 +154,21 @@ data class ScannedWifiNetwork(
   val band: String,
   val rssiDbm: Int?,
   val encryption: WifiEncryptionType,
+  /** Шифр из кадра: CCMP, TKIP, GCMP или WEP; null — роутер его не показал. */
+  val cipher: String? = null,
+  /** Способ проверки ключа: PSK, SAE, 802.1X, OWE; null — не видно из кадра. */
+  val akm: String? = null,
+  val isEnterprise: Boolean = false,
   val frameCount: Int = 1,
   val lastSeenMs: Long = System.currentTimeMillis(),
+)
+
+/** Разбор защиты из текста beacon/probe response. */
+data class WifiSecurityInfo(
+  val type: WifiEncryptionType,
+  val cipher: String?,
+  val akm: String?,
+  val isEnterprise: Boolean,
 )
 
 object WifiHardwareParser {
@@ -581,7 +601,7 @@ object WifiHardwareParser {
     val rssiDbm = Regex("""(-\d{1,3})\s*dBm(?:\s+signal)?""").find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
       ?.takeIf { it in -110..-5 }
 
-    val encryption = detectEncryption(trimmed)
+    val security = detectSecurity(trimmed)
 
     return ScannedWifiNetwork(
       bssid = bssid,
@@ -591,28 +611,61 @@ object WifiHardwareParser {
       channel = parsedChannel,
       band = band,
       rssiDbm = rssiDbm,
-      encryption = encryption,
+      encryption = security.type,
+      cipher = security.cipher,
+      akm = security.akm,
+      isEnterprise = security.isEnterprise,
       frameCount = 1,
       lastSeenMs = nowMs,
     )
   }
 
-  private fun detectEncryption(frameText: String): WifiEncryptionType {
+  fun detectSecurity(frameText: String): WifiSecurityInfo {
     val upper = frameText.uppercase()
-    val hasWpa3 = upper.contains("WPA3") || Regex("""\bSAE\b""").containsMatchIn(upper)
+    val hasSae = upper.contains("WPA3") || Regex("""\bSAE\b""").containsMatchIn(upper)
+    val hasOwe = Regex("""\bOWE\b""").containsMatchIn(upper) || upper.contains("ENHANCED OPEN")
+    val hasEnterprise = Regex("""\b802\.1X\b""").containsMatchIn(upper) ||
+      Regex("""\bRSN-MGT\b|\bEAP\b""").containsMatchIn(upper)
     val hasWpa2 = upper.contains("WPA2") || Regex("""\bRSN\b""").containsMatchIn(upper)
     val hasWpa1 = Regex("""\bWPA\b(?!2|3)""").containsMatchIn(upper)
     val hasWep = Regex("""\bWEP\b""").containsMatchIn(upper)
     val hasPrivacy = upper.contains("PRIVACY")
 
-    return when {
-      hasWpa3 -> WifiEncryptionType.WPA3
+    val type = when {
+      hasOwe -> WifiEncryptionType.OWE
+      hasEnterprise -> WifiEncryptionType.ENTERPRISE
+      hasSae && (hasWpa2 || hasWpa1) -> WifiEncryptionType.WPA2_WPA3
+      hasSae -> WifiEncryptionType.WPA3
       hasWpa2 && hasWpa1 -> WifiEncryptionType.WPA_WPA2
       hasWpa2 -> WifiEncryptionType.WPA2
       hasWpa1 -> WifiEncryptionType.WPA
       hasWep || hasPrivacy -> WifiEncryptionType.WEP
       else -> WifiEncryptionType.OPEN
     }
+
+    val cipher = when {
+      Regex("""\bGCMP\b""").containsMatchIn(upper) -> "GCMP"
+      Regex("""\bCCMP\b""").containsMatchIn(upper) -> "CCMP"
+      Regex("""\bTKIP\b""").containsMatchIn(upper) -> "TKIP"
+      type == WifiEncryptionType.WEP -> "WEP"
+      else -> null
+    }
+
+    val akm = when {
+      type == WifiEncryptionType.OWE -> "OWE"
+      hasEnterprise -> "802.1X"
+      hasSae && Regex("""\bPSK\b""").containsMatchIn(upper) -> "SAE + PSK"
+      hasSae -> "SAE"
+      Regex("""\bPSK\b""").containsMatchIn(upper) -> "PSK"
+      else -> null
+    }
+
+    return WifiSecurityInfo(
+      type = type,
+      cipher = cipher,
+      akm = akm,
+      isEnterprise = hasEnterprise || type == WifiEncryptionType.ENTERPRISE,
+    )
   }
 
   fun parseAireplayTest(output: String): AireplayTestResult {

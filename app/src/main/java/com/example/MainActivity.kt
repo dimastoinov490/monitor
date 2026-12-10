@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.AboutSection
 import com.example.ui.ActionControlsSection
 import com.example.ui.CompatibilityWarningBanner
 import com.example.ui.CrashRecoveryJournalBanner
@@ -238,6 +239,7 @@ fun MonitorTesterScreen(
                 onSortOrderChange = { viewModel.setSortOrder(it) },
                 onToggleHoppingPause = { viewModel.toggleHoppingPaused() },
                 onToggleChannelLock = { viewModel.toggleChannelLock(it) },
+                wpsEnabledBssids = uiState.wps.accessPoints.map { it.bssid }.toSet(),
               )
             }
             item {
@@ -267,6 +269,12 @@ fun MonitorTesterScreen(
               ModeTestResultsSection(
                 results = uiState.modeTestResults,
                 onClear = { viewModel.clearModeResults() },
+              )
+            }
+            item {
+              AboutSection(
+                hardware = uiState.hardware,
+                tools = uiState.tools,
               )
             }
           }
@@ -343,6 +351,7 @@ fun MonitorTesterScreen(
                 onSortOrderChange = { viewModel.setSortOrder(it) },
                 onToggleHoppingPause = { viewModel.toggleHoppingPaused() },
                 onToggleChannelLock = { viewModel.toggleChannelLock(it) },
+                wpsEnabledBssids = uiState.wps.accessPoints.map { it.bssid }.toSet(),
               )
             }
             item {
@@ -372,6 +381,12 @@ fun MonitorTesterScreen(
               ModeTestResultsSection(
                 results = uiState.modeTestResults,
                 onClear = { viewModel.clearModeResults() },
+              )
+            }
+            item {
+              AboutSection(
+                hardware = uiState.hardware,
+                tools = uiState.tools,
               )
             }
           }

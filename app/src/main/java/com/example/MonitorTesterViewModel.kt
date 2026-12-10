@@ -1330,6 +1330,19 @@ class MonitorTesterViewModel(
     ) return
     viewModelScope.launch {
       _uiState.update { it.copy(isRestoringManagedMode = true, lastRestoredMessage = null) }
+      // Останавливаем WPS/aircrack-сканеры и атаки, чтобы никакой процесс не держал интерфейс
+      // и не отправлял кадры в драйвер во время выхода из Monitor Mode.
+      wpsJob?.cancel()
+      wpsJob = null
+      crackJob?.cancel()
+      crackJob = null
+      _uiState.update { state ->
+        state.copy(wps = state.wps.copy(isScanning = false, isAttacking = false, isCracking = false))
+      }
+      shellExecutor.executeRoot(
+        "pkill -INT -f \"(wash|reaver|pixiewps|aircrack-ng)\" 2>/dev/null || true",
+        timeoutMs = 2_000L,
+      )
       try {
         val tools = _uiState.value.tools.ifEmpty { capabilityDetector.resolveTools() }
         val hw = _uiState.value.hardware
