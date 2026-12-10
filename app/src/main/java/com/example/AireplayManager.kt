@@ -60,6 +60,33 @@ interface BinaryExtractor {
       )
     }
   }
+
+  suspend fun resolveWash(shellExecutor: ShellExecutor): AireplayResolution {
+    val tool = shellExecutor.findTool("wash")
+    return if (tool.isAvailable) {
+      AireplayResolution(tool, "Найден системный wash (${tool.sourceLabel}): ${tool.path}")
+    } else {
+      AireplayResolution(null, AireplayManager.missingBinaryMessage("wash", "libwash.so"))
+    }
+  }
+
+  suspend fun resolveReaver(shellExecutor: ShellExecutor): AireplayResolution {
+    val tool = shellExecutor.findTool("reaver")
+    return if (tool.isAvailable) {
+      AireplayResolution(tool, "Найден системный reaver (${tool.sourceLabel}): ${tool.path}")
+    } else {
+      AireplayResolution(null, AireplayManager.missingBinaryMessage("reaver", "libreaver.so"))
+    }
+  }
+
+  suspend fun resolvePixiewps(shellExecutor: ShellExecutor): AireplayResolution {
+    val tool = shellExecutor.findTool("pixiewps")
+    return if (tool.isAvailable) {
+      AireplayResolution(tool, "Найден системный pixiewps (${tool.sourceLabel}): ${tool.path}")
+    } else {
+      AireplayResolution(null, AireplayManager.missingBinaryMessage("pixiewps", "libpixiewps.so"))
+    }
+  }
 }
 
 object NoOpBinaryExtractor : BinaryExtractor {
@@ -189,6 +216,30 @@ class AireplayManager(
       probeArg = "--help",
       shellExecutor = shellExecutor,
       isShellScript = true,
+    )
+
+  override suspend fun resolveWash(shellExecutor: ShellExecutor): AireplayResolution =
+    resolveBundledBinary(
+      binaryName = "wash",
+      jniCandidates = listOf("libwash.so", "wash"),
+      probeArg = "--help",
+      shellExecutor = shellExecutor,
+    )
+
+  override suspend fun resolveReaver(shellExecutor: ShellExecutor): AireplayResolution =
+    resolveBundledBinary(
+      binaryName = "reaver",
+      jniCandidates = listOf("libreaver.so", "reaver"),
+      probeArg = "--help",
+      shellExecutor = shellExecutor,
+    )
+
+  override suspend fun resolvePixiewps(shellExecutor: ShellExecutor): AireplayResolution =
+    resolveBundledBinary(
+      binaryName = "pixiewps",
+      jniCandidates = listOf("libpixiewps.so", "pixiewps"),
+      probeArg = "--help",
+      shellExecutor = shellExecutor,
     )
 
   private suspend fun resolveBundledBinary(

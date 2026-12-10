@@ -115,6 +115,41 @@ tasks.register("checkAireplayBinaries") {
   }
 }
 
+tasks.register("checkWpsBinaries") {
+  group = "verification"
+  description = "Reports presence of the WPS toolchain (reaver, wash, pixiewps) for arm64-v8a. Set -PrequireWpsBins=true to fail when files are missing."
+  val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs").asFile
+  val assetsBinDir = layout.projectDirectory.dir("src/main/assets/bin").asFile
+  val requireBins = (findProperty("requireWpsBins") as String?)?.toBoolean() ?: false
+  doLast {
+    val abi = "arm64-v8a"
+    val libs = listOf(
+      "libreaver.so", "libwash.so", "libpixiewps.so",
+      "libaircrack-ng.so", "libaireplay-ng.so", "libhostapd.so",
+    )
+    val assets = listOf("reaver", "wash", "pixiewps", "aircrack-ng", "aireplay-ng", "airmon-ng", "hostapd")
+    val missing = mutableListOf<String>()
+    libs.forEach { name ->
+      val file = jniLibsDir.resolve("$abi/$name")
+      println("jniLibs/$abi/$name: ${if (file.length() > 0L) "OK (${file.length()} B)" else "MISSING"}")
+      if (!file.exists() || file.length() == 0L) missing += "jniLibs/$abi/$name"
+    }
+    assets.forEach { name ->
+      val file = assetsBinDir.resolve("$abi/$name")
+      println("assets/bin/$abi/$name: ${if (file.length() > 0L) "OK (${file.length()} B)" else "MISSING (опционально, встроенный движок работает без pixiewps)"}")
+      if (!file.exists() || file.length() == 0L) missing += "assets/bin/$abi/$name"
+    }
+    if (missing.isNotEmpty()) {
+      val message = "Не хватает WPS-инструментов: ${missing.joinToString(", ")}. " +
+        "Соберите/скопируйте их через ./scripts/fetch_wps_tools.sh. " +
+        "Без reaver атака невозможна; pixiewps опционален — встроенный движок Kotlin."
+      if (requireBins) throw GradleException(message) else println("checkWpsBinaries: $message")
+    } else {
+      println("checkWpsBinaries ($abi): PASSED")
+    }
+  }
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {

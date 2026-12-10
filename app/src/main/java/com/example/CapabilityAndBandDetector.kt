@@ -351,6 +351,18 @@ class CapabilityAndBandDetector(
     if (airmonResolution.toolLocation != null) {
       tools["airmon-ng"] = airmonResolution.toolLocation
     }
+    val washResolution = binaryExtractor.resolveWash(shellExecutor)
+    if (washResolution.toolLocation != null) {
+      tools["wash"] = washResolution.toolLocation
+    }
+    val reaverResolution = binaryExtractor.resolveReaver(shellExecutor)
+    if (reaverResolution.toolLocation != null) {
+      tools["reaver"] = reaverResolution.toolLocation
+    }
+    val pixiewpsResolution = binaryExtractor.resolvePixiewps(shellExecutor)
+    if (pixiewpsResolution.toolLocation != null) {
+      tools["pixiewps"] = pixiewpsResolution.toolLocation
+    }
     return tools
   }
 }

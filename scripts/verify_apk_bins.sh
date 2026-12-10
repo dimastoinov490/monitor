@@ -26,6 +26,9 @@ import zipfile
 apk_path = sys.argv[1]
 
 REQUIRED_JNI = {
+    "lib/arm64-v8a/libreaver.so",
+    "lib/arm64-v8a/libwash.so",
+    "lib/arm64-v8a/libpixiewps.so",
     "lib/arm64-v8a/libaireplay-ng.so",
     "lib/arm64-v8a/libaircrack-ng.so",
     "lib/arm64-v8a/libhostapd.so",
@@ -36,6 +39,10 @@ REQUIRED_ASSETS = {
     "assets/bin/arm64-v8a/aircrack-ng",
     "assets/bin/arm64-v8a/airmon-ng",
     "assets/bin/arm64-v8a/hostapd",
+    "assets/bin/arm64-v8a/reaver",
+    "assets/bin/arm64-v8a/wash",
+    "assets/bin/arm64-v8a/pixiewps",
+    "assets/wordlists/common.txt",
 }
 
 BIONIC_PUBLIC_LIBS = {"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so"}
@@ -119,6 +126,8 @@ with zipfile.ZipFile(apk_path, "r") as zf:
         raw = zf.read(entry)
         if len(raw) == 0:
             raise SystemExit(f"Пустой файл в APK: {entry}")
+        if entry.endswith(".txt"):
+            continue
         if entry.endswith("/airmon-ng"):
             first = raw.splitlines()[0].decode("utf-8", errors="replace")
             if first != "#!/system/bin/sh":

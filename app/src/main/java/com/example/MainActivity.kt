@@ -55,6 +55,7 @@ import com.example.ui.HardwareInfoCard
 import com.example.ui.LogsAndDriverSection
 import com.example.ui.ModeTestResultsSection
 import com.example.ui.MonitorNetworksSection
+import com.example.ui.WpsPixieSection
 import com.example.ui.theme.LocalDiagnosticColors
 import com.example.ui.theme.WiFiMonitorTheme
 import kotlinx.coroutines.launch
@@ -240,6 +241,22 @@ fun MonitorTesterScreen(
               )
             }
             item {
+              WpsPixieSection(
+                state = uiState.wps,
+                toolsReady = !uiState.isRunningDiagnostics && !uiState.isRestoringManagedMode,
+                onRefreshTools = { viewModel.refreshWpsTools() },
+                onScan = { viewModel.scanWpsNetworks() },
+                onCancel = { viewModel.cancelWps() },
+                onSelect = { viewModel.selectWpsAccessPoint(it) },
+                onAttack = { force -> viewModel.startPixieDustAttack(force) },
+                onPickCapture = { uri -> viewModel.pickAircrackCapture(uri) },
+                onPickWordlist = { uri -> viewModel.pickAircrackWordlist(uri) },
+                onUseBuiltinWordlist = { viewModel.useBuiltinWordlist() },
+                onCrack = { viewModel.startAircrackCrack() },
+                onCancelCrack = { viewModel.cancelAircrack() },
+              )
+            }
+            item {
               LogsAndDriverSection(
                 commandLogs = uiState.commandLogs,
                 rawDriverOutput = uiState.rawDriverOutput,
@@ -326,6 +343,22 @@ fun MonitorTesterScreen(
                 onSortOrderChange = { viewModel.setSortOrder(it) },
                 onToggleHoppingPause = { viewModel.toggleHoppingPaused() },
                 onToggleChannelLock = { viewModel.toggleChannelLock(it) },
+              )
+            }
+            item {
+              WpsPixieSection(
+                state = uiState.wps,
+                toolsReady = !uiState.isRunningDiagnostics && !uiState.isRestoringManagedMode,
+                onRefreshTools = { viewModel.refreshWpsTools() },
+                onScan = { viewModel.scanWpsNetworks() },
+                onCancel = { viewModel.cancelWps() },
+                onSelect = { viewModel.selectWpsAccessPoint(it) },
+                onAttack = { force -> viewModel.startPixieDustAttack(force) },
+                onPickCapture = { uri -> viewModel.pickAircrackCapture(uri) },
+                onPickWordlist = { uri -> viewModel.pickAircrackWordlist(uri) },
+                onUseBuiltinWordlist = { viewModel.useBuiltinWordlist() },
+                onCrack = { viewModel.startAircrackCrack() },
+                onCancelCrack = { viewModel.cancelAircrack() },
               )
             }
             item {

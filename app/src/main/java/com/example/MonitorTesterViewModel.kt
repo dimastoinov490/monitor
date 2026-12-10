@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -15,7 +16,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import com.example.wps.AircrackCracker
+import com.example.wps.AircrackResult
+import com.example.wps.PixieAttackResult
+import com.example.wps.WpsAccessPoint
+import com.example.wps.WpsAttackManager
+import com.example.wps.WpsToolSet
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -97,6 +106,28 @@ data class CommandLogEntry(
   val stepLabel: String? = null,
 )
 
+data class WpsUiState(
+  val isScanning: Boolean = false,
+  val isAttacking: Boolean = false,
+  val accessPoints: List<WpsAccessPoint> = emptyList(),
+  val selectedBssid: String? = null,
+  val tools: WpsToolSet = WpsToolSet(),
+  val status: String? = null,
+  val log: List<String> = emptyList(),
+  val result: PixieAttackResult? = null,
+  val scanRawOutput: String = "",
+  val capturePath: String? = null,
+  val captureLabel: String? = null,
+  val wordlistPath: String? = null,
+  val wordlistLabel: String? = null,
+  val isCracking: Boolean = false,
+  val crackResult: AircrackResult? = null,
+  val crackLog: List<String> = emptyList(),
+) {
+  val selectedAccessPoint: WpsAccessPoint?
+    get() = accessPoints.firstOrNull { it.bssid == selectedBssid }
+}
+
 data class MonitorTesterUiState(
   val hardware: WifiHardwareInfo = WifiHardwareInfo(),
   val tools: Map<String, ToolLocation> = emptyMap(),
@@ -109,6 +140,7 @@ data class MonitorTesterUiState(
   val modeTestResults: List<ModeTestResult> = emptyList(),
   val steps: List<DiagnosticStep> = defaultSteps(),
   val scanner: ScannerUiState = ScannerUiState(),
+  val wps: WpsUiState = WpsUiState(),
   val commandLogs: List<CommandLogEntry> = emptyList(),
   val rawDriverOutput: String = "",
   val isRunningDiagnostics: Boolean = false,
@@ -163,6 +195,7 @@ class MonitorTesterViewModel(
   private val binaryExtractor: BinaryExtractor = NoOpBinaryExtractor,
   private val crashLogSink: CrashSafeLogSink = NoOpCrashLogSink,
   private val autoLoadHardwareOnInit: Boolean = true,
+  private val appContext: Context? = null,
 ) : ViewModel() {
 
   companion object {
@@ -176,6 +209,7 @@ class MonitorTesterViewModel(
             binaryExtractor = AireplayManager(appContext),
             crashLogSink = FileCrashLogSink(appContext),
             autoLoadHardwareOnInit = true,
+            appContext = appContext,
           ) as T
         }
       }
@@ -187,6 +221,10 @@ class MonitorTesterViewModel(
   private val monitorScanner = WifiMonitorScanner(shellExecutor)
   private val injectionTester = PacketInjectionTester(shellExecutor, binaryExtractor)
   private val safeManagedRestorer = SafeManagedRestorer(shellExecutor, modeController)
+  private val wpsManager = WpsAttackManager(shellExecutor, binaryExtractor)
+  private val aircrackCracker = AircrackCracker(shellExecutor, binaryExtractor)
+  private var wpsJob: Job? = null
+  private var crackJob: Job? = null
   private val modeTestEngine = ModeTestEngine(
     shellExecutor = shellExecutor,
     modeController = modeController,
@@ -267,12 +305,355 @@ class MonitorTesterViewModel(
     if (autoLoadHardwareOnInit) {
       refreshHardwareInfo()
     }
+    refreshWpsTools()
   }
 
   override fun onCleared() {
     super.onCleared()
+    wpsJob?.cancel()
     CoroutineScope(Dispatchers.IO).launch {
       monitorScanner.stop(logger = null)
+    }
+  }
+
+  // ------------------------------------------------------------- WPS / Pixie Dust
+
+  fun refreshWpsTools() {
+    viewModelScope.launch {
+      val tools = wpsManager.resolveTools()
+      _uiState.update { it.copy(wps = it.wps.copy(tools = tools)) }
+    }
+  }
+
+  fun selectWpsAccessPoint(bssid: String) {
+    _uiState.update { state ->
+      state.copy(wps = state.wps.copy(selectedBssid = bssid.ifBlank { null }))
+    }
+  }
+
+  fun scanWpsNetworks() {
+    if (_uiState.value.wps.isScanning || _uiState.value.wps.isAttacking) return
+    if (modeController.isSwitchInProgress || _uiState.value.isRunningDiagnostics) return
+    wpsJob?.cancel()
+    wpsJob = viewModelScope.launch {
+      val target = ensureMonitorForWps("WPS-скан") ?: return@launch
+      monitorScanner.stop(logger)
+      _uiState.update {
+        it.copy(
+          wps = it.wps.copy(
+            isScanning = true,
+            status = "Сканирование WPS-точек на ${target.first.interfaceName}…",
+            log = emptyList(),
+            result = null,
+            scanRawOutput = "",
+          ),
+        )
+      }
+      try {
+        val iface = target.first.interfaceName ?: return@launch
+        val result = wpsManager.scanAccessPoints(
+          iface = iface,
+          logger = logger,
+          onLine = { line -> appendWpsLog(listOf(line)) },
+        )
+        _uiState.update { state ->
+          state.copy(
+            wps = state.wps.copy(
+              isScanning = false,
+              accessPoints = result.accessPoints,
+              selectedBssid = state.wps.selectedBssid
+                ?.takeIf { bssid -> result.accessPoints.any { it.bssid == bssid } },
+              status = result.message,
+              scanRawOutput = result.rawOutput,
+            ),
+          )
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        appendWpsLog(listOf("Ошибка WPS-скана: ${e.message ?: e::class.java.simpleName}"))
+        _uiState.update { it.copy(wps = it.wps.copy(isScanning = false, status = "Ошибка WPS-скана")) }
+      } finally {
+        _uiState.update { it.copy(wps = it.wps.copy(isScanning = false)) }
+      }
+    }
+  }
+
+  fun startPixieDustAttack(ignoreLocks: Boolean = false) {
+    val snapshot = _uiState.value
+    if (snapshot.wps.isAttacking || snapshot.wps.isScanning) return
+    if (modeController.isSwitchInProgress || snapshot.isRunningDiagnostics) return
+    val ap = snapshot.wps.selectedAccessPoint
+    if (ap == null) {
+      appendWpsLog(listOf("Выберите WPS-точку в списке."))
+      return
+    }
+    wpsJob?.cancel()
+    wpsJob = viewModelScope.launch {
+      val target = ensureMonitorForWps("Pixie Dust") ?: return@launch
+      monitorScanner.stop(logger)
+      val iface = target.first.interfaceName ?: return@launch
+      target.second["iw"]?.takeIf { it.isAvailable }?.let { iw ->
+        if (ap.channel != null) {
+          val chRes = shellExecutor.executeRoot(
+            iw.formatInvocation("dev $iface set channel ${ap.channel}"),
+            timeoutMs = 2_000L,
+          )
+          logger.logAfter(chRes, stepLabel = "WPS: Pixie Dust")
+        }
+      }
+      _uiState.update {
+        it.copy(
+          wps = it.wps.copy(
+            isAttacking = true,
+            result = null,
+            log = emptyList(),
+            status = "Pixie Dust: ${ap.displayName} (${ap.bssid})…",
+          ),
+        )
+      }
+      try {
+        val result = wpsManager.runPixieDust(
+          iface = iface,
+          bssid = ap.bssid,
+          channel = ap.channel,
+          ignoreLocks = ignoreLocks,
+          logger = logger,
+          onLine = { line -> appendWpsLog(listOf(line)) },
+        )
+        _uiState.update { state ->
+          state.copy(
+            wps = state.wps.copy(
+              isAttacking = false,
+              result = result,
+              status = result.message,
+            ),
+          )
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        appendWpsLog(listOf("Ошибка Pixie Dust: ${e.message ?: e::class.java.simpleName}"))
+        _uiState.update { it.copy(wps = it.wps.copy(isAttacking = false, status = "Ошибка Pixie Dust")) }
+      } finally {
+        _uiState.update { it.copy(wps = it.wps.copy(isAttacking = false)) }
+      }
+    }
+  }
+
+  fun cancelWps() {
+    wpsJob?.cancel()
+    wpsJob = null
+    _uiState.update {
+      it.copy(
+        wps = it.wps.copy(isScanning = false, isAttacking = false, status = "WPS-операция остановлена"),
+      )
+    }
+    viewModelScope.launch {
+      shellExecutor.executeRoot(
+        "pkill -INT -f reaver 2>/dev/null || true; pkill -INT -f wash 2>/dev/null || true",
+        timeoutMs = 2_000L,
+      )
+    }
+  }
+
+  private suspend fun ensureMonitorForWps(reason: String): Pair<WifiHardwareInfo, Map<String, ToolLocation>>? {
+    var hw = _uiState.value.hardware
+    var tools = _uiState.value.tools
+    if (hw.interfaceName.isNullOrBlank() || !tools.containsKey("iw")) {
+      val report = capabilityDetector.inspect(logger)
+      applyCompatibilityReport(report)
+      hw = report.hardware
+      tools = report.tools
+    }
+    val iface = hw.interfaceName
+    if (iface.isNullOrBlank()) {
+      appendWpsLog(listOf("Встроенный Wi-Fi интерфейс не найден — $reason невозможен."))
+      return null
+    }
+    val alreadyMonitor = hw.currentMode?.startsWith("monitor", ignoreCase = true) == true
+    if (!alreadyMonitor) {
+      logger.logNote("$reason: переключение $iface в Monitor Mode")
+      val switchRes = modeController.enterMonitorMode(
+        iface = iface,
+        iwTool = tools["iw"],
+        ipTool = tools["ip"],
+        conModePath = hw.conModePath,
+        previousIfIndex = hw.ifIndex,
+        stopActiveProcesses = { monitorScanner.stop(logger) },
+        logger = logger,
+      )
+      _uiState.update { state ->
+        state.copy(
+          hardware = state.hardware.copy(
+            currentMode = switchRes.reportedType ?: state.hardware.currentMode,
+            ifIndex = switchRes.currentIfIndex ?: state.hardware.ifIndex,
+          ),
+        )
+      }
+      if (!switchRes.isMonitorMode) {
+        appendWpsLog(listOf("Monitor Mode не включён: ${switchRes.reason}"))
+        return null
+      }
+      hw = _uiState.value.hardware
+    }
+    return hw to tools
+  }
+
+  fun pickAircrackCapture(uri: Uri) {
+    val ctx = appContext ?: run {
+      appendWpsLog(listOf("Нет доступа к файлам: приложение не передало контекст."))
+      return
+    }
+    viewModelScope.launch {
+      val label = queryDisplayName(ctx, uri) ?: "handshake.cap"
+      val dest = withContext(Dispatchers.IO) {
+        runCatching {
+          val dir = File(ctx.filesDir, "captures").apply { mkdirs() }
+          val file = File(dir, "handshake_${System.currentTimeMillis()}.cap")
+          ctx.contentResolver.openInputStream(uri)?.use { input ->
+            file.outputStream().use { output -> input.copyTo(output) }
+          } ?: error("не удалось открыть файл")
+          file
+        }.getOrNull()
+      }
+      if (dest != null) {
+        _uiState.update {
+          it.copy(wps = it.wps.copy(capturePath = dest.absolutePath, captureLabel = label, crackResult = null))
+        }
+        appendWpsLog(listOf("Выбран файл рукопожатия: $label (${dest.length()} байт)"))
+      } else {
+        appendWpsLog(listOf("Не удалось прочитать файл $label"))
+      }
+    }
+  }
+
+  fun pickAircrackWordlist(uri: Uri) {
+    val ctx = appContext ?: run {
+      appendWpsLog(listOf("Нет доступа к файлам: приложение не передало контекст."))
+      return
+    }
+    viewModelScope.launch {
+      val label = queryDisplayName(ctx, uri) ?: "wordlist.txt"
+      val dest = withContext(Dispatchers.IO) {
+        runCatching {
+          val dir = File(ctx.filesDir, "wordlists").apply { mkdirs() }
+          val file = File(dir, "wordlist_${System.currentTimeMillis()}.txt")
+          ctx.contentResolver.openInputStream(uri)?.use { input ->
+            file.outputStream().use { output -> input.copyTo(output) }
+          } ?: error("не удалось открыть файл")
+          file
+        }.getOrNull()
+      }
+      if (dest != null) {
+        _uiState.update {
+          it.copy(wps = it.wps.copy(wordlistPath = dest.absolutePath, wordlistLabel = label, crackResult = null))
+        }
+        appendWpsLog(listOf("Выбран словарь: $label (${dest.length()} байт)"))
+      } else {
+        appendWpsLog(listOf("Не удалось прочитать словарь $label"))
+      }
+    }
+  }
+
+  fun useBuiltinWordlist() {
+    val ctx = appContext ?: run {
+      appendWpsLog(listOf("Встроенный словарь недоступен: нет доступа к файлам."))
+      return
+    }
+    viewModelScope.launch {
+      val dest = withContext(Dispatchers.IO) {
+        runCatching {
+          val dir = File(ctx.filesDir, "wordlists").apply { mkdirs() }
+          val file = File(dir, "common.txt")
+          ctx.assets.open("wordlists/common.txt").use { input ->
+            file.outputStream().use { output -> input.copyTo(output) }
+          }
+          file
+        }.getOrNull()
+      }
+      if (dest != null) {
+        _uiState.update {
+          it.copy(wps = it.wps.copy(wordlistPath = dest.absolutePath, wordlistLabel = "common.txt (встроенный)"))
+        }
+        appendWpsLog(listOf("Выбран встроенный словарь common.txt"))
+      } else {
+        appendWpsLog(listOf("Не удалось распаковать встроенный словарь"))
+      }
+    }
+  }
+
+  fun startAircrackCrack() {
+    val snapshot = _uiState.value
+    if (snapshot.wps.isCracking) return
+    val capturePath = snapshot.wps.capturePath
+    val wordlistPath = snapshot.wps.wordlistPath
+    if (capturePath == null || wordlistPath == null) {
+      appendWpsLog(listOf("Выберите файл .cap с рукопожатием и словарь."))
+      return
+    }
+    crackJob?.cancel()
+    crackJob = viewModelScope.launch {
+      _uiState.update {
+        it.copy(wps = it.wps.copy(isCracking = true, crackResult = null, crackLog = emptyList(), status = "aircrack-ng: подбор пароля…"))
+      }
+      try {
+        val ap = _uiState.value.wps.selectedAccessPoint
+        val result = aircrackCracker.crack(
+          capturePath = capturePath,
+          wordlistPath = wordlistPath,
+          bssid = ap?.bssid,
+          essid = ap?.ssid?.takeIf { it.isNotBlank() },
+          logger = logger,
+          onLine = { line -> appendWpsCrackLog(listOf(line)) },
+        )
+        _uiState.update { state ->
+          state.copy(wps = state.wps.copy(isCracking = false, crackResult = result, status = result.message))
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        appendWpsCrackLog(listOf("Ошибка aircrack-ng: ${e.message ?: e::class.java.simpleName}"))
+        _uiState.update { it.copy(wps = it.wps.copy(isCracking = false, status = "Ошибка aircrack-ng")) }
+      } finally {
+        _uiState.update { it.copy(wps = it.wps.copy(isCracking = false)) }
+      }
+    }
+  }
+
+  fun cancelAircrack() {
+    crackJob?.cancel()
+    crackJob = null
+    _uiState.update {
+      it.copy(wps = it.wps.copy(isCracking = false, status = "Подбор пароля остановлен"))
+    }
+    viewModelScope.launch {
+      shellExecutor.executeRoot(
+        "pkill -INT -f aircrack-ng 2>/dev/null || true",
+        timeoutMs = 2_000L,
+      )
+    }
+  }
+
+  private fun queryDisplayName(ctx: Context, uri: Uri): String? = runCatching {
+    ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+      ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+  }.getOrNull()
+
+  private fun appendWpsCrackLog(lines: List<String>) {
+    val filtered = lines.map { it.trimEnd() }.filter { it.isNotBlank() }
+    if (filtered.isEmpty()) return
+    _uiState.update { state ->
+      state.copy(wps = state.wps.copy(crackLog = (state.wps.crackLog + filtered).takeLast(250)))
+    }
+  }
+
+  private fun appendWpsLog(lines: List<String>) {
+    val filtered = lines.map { it.trimEnd() }.filter { it.isNotBlank() }
+    if (filtered.isEmpty()) return
+    _uiState.update { state ->
+      val combined = (state.wps.log + filtered).takeLast(250)
+      state.copy(wps = state.wps.copy(log = combined))
     }
   }
 
@@ -1029,6 +1410,20 @@ class MonitorTesterViewModel(
         for (net in state.scanner.allNetworks) {
           appendLine("${net.ssid} | ${net.bssid} | CH ${net.channel ?: "?"} (${net.band}) | ${net.rssiDbm ?: "?"} dBm | ${net.encryption.label}")
         }
+      }
+      if (state.wps.accessPoints.isNotEmpty()) {
+        appendLine()
+        appendLine("--- WPS-точки (${state.wps.accessPoints.size}) ---")
+        for (ap in state.wps.accessPoints) {
+          appendLine("${ap.displayName} | ${ap.bssid} | CH ${ap.channel ?: "?"} | ${ap.rssiDbm ?: "?"} dBm | WPS ${ap.wpsVersion}${if (ap.locked) " | LOCKED" else ""}")
+        }
+      }
+      state.wps.result?.let { result ->
+        appendLine()
+        appendLine("--- Pixie Dust ---")
+        if (result.pin != null) appendLine("WPS PIN: ${result.pin}")
+        if (result.psk != null) appendLine("WPA-PSK: ${result.psk}")
+        appendLine("${result.message} (${result.engine})")
       }
       appendLine()
       appendLine("--- Журнал команд (${state.commandLogs.size}) ---")
