@@ -89,6 +89,23 @@ NDK_BIONIC_DIR="$TOOLCHAIN/sysroot/usr/lib/aarch64-linux-android/${ANDROID_API_L
 
 log "Используется Android NDK: $NDK_HOME (API $ANDROID_API_LEVEL)"
 
+# 0. Сохраняем заранее собранные бинарники reaver/wash/pixiewps.
+#    Их нет в индексе Termux, они лежат в репозитории и не должны теряться
+#    при пересоздании каталогов ниже (иначе APK остаётся без WPS-инструментов).
+PRESERVED_DIR="$WORK_DIR/preserved"
+rm -rf "$PRESERVED_DIR"
+mkdir -p "$PRESERVED_DIR/assets" "$PRESERVED_DIR/jni"
+for name in reaver wash pixiewps; do
+  if [[ -f "$ASSETS_BIN_DIR/$name" ]]; then
+    cp -p "$ASSETS_BIN_DIR/$name" "$PRESERVED_DIR/assets/$name"
+  fi
+done
+for name in libreaver.so libwash.so libpixiewps.so; do
+  if [[ -f "$JNI_DIR/$name" ]]; then
+    cp -p "$JNI_DIR/$name" "$PRESERVED_DIR/jni/$name"
+  fi
+done
+
 rm -rf "$JNI_DIR" "$ASSETS_BIN_DIR" "$SYSROOT"
 mkdir -p "$JNI_DIR" "$ASSETS_BIN_DIR" "$WORK_DIR" "$DEBS_DIR" "$SRC_DIR" "$SYSROOT"
 
@@ -633,5 +650,21 @@ print("")
 print("ELF validation: PASSED")
 print("Android compatibility checks: PASSED")
 PY
+
+# 6. Возврат бинарников reaver/wash/pixiewps, сохранённых на шаге 0
+for name in reaver wash pixiewps; do
+  if [[ ! -f "$ASSETS_BIN_DIR/$name" ]]; then
+    [[ -f "$PRESERVED_DIR/assets/$name" ]] || fail "Не найден бинарник $name — положите его в app/src/main/assets/bin/$ABI/."
+    cp -p "$PRESERVED_DIR/assets/$name" "$ASSETS_BIN_DIR/$name"
+  fi
+  chmod 0755 "$ASSETS_BIN_DIR/$name"
+done
+for name in libreaver.so libwash.so libpixiewps.so; do
+  if [[ ! -f "$JNI_DIR/$name" ]]; then
+    [[ -f "$PRESERVED_DIR/jni/$name" ]] || fail "Не найдена библиотека $name — положите её в app/src/main/jniLibs/$ABI/."
+    cp -p "$PRESERVED_DIR/jni/$name" "$JNI_DIR/$name"
+  fi
+  chmod 0755 "$JNI_DIR/$name"
+done
 
 log "Подготовка Wi-Fi бинарников для arm64-v8a успешно завершена."
