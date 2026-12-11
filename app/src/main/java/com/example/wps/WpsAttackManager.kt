@@ -59,12 +59,19 @@ data class WpsToolSet(
   val pixiewpsDetail: String = "",
   val aircrackDetail: String = "",
   val wifiteDetail: String = "",
+  /** Встроенное Linux-окружение (Alpine) распаковано и готово. */
+  val linuxReady: Boolean = false,
 ) {
   val canScan: Boolean get() = wash?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
   val canAttack: Boolean get() = reaver?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
   val hasPixiewps: Boolean get() = pixiewps?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
   val canCrack: Boolean get() = aircrack?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
-  val hasWifite: Boolean get() = wifite?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
+  val hasWifite: Boolean
+    get() = linuxReady || wifite?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
+
+  /** Короткая метка источника wifite. */
+  val wifiteSourceLabel: String?
+    get() = if (linuxReady) "Alpine" else wifite?.sourceLabel
 }
 
 data class WpsScanResult(

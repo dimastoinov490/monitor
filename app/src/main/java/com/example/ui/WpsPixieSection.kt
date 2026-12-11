@@ -83,6 +83,7 @@ fun WpsPixieSection(
   onCrackNetwork: () -> Unit = {},
   onWifite: () -> Unit = {},
   onCancelWifite: () -> Unit = {},
+  onPrepareLinux: () -> Unit = {},
   onPickCapture: (Uri) -> Unit = {},
   onPickWordlist: (Uri) -> Unit = {},
   onUseBuiltinWordlist: () -> Unit = {},
@@ -175,7 +176,7 @@ fun WpsPixieSection(
         ToolPill("reaver", tools.canAttack, tools.reaver?.sourceLabel)
         ToolPill("wash", tools.canScan, tools.wash?.sourceLabel)
         ToolPill("pixiewps", tools.hasPixiewps, tools.pixiewps?.sourceLabel)
-        ToolPill("wifite", tools.hasWifite, tools.wifite?.sourceLabel)
+        ToolPill("wifite", tools.hasWifite, tools.wifiteSourceLabel)
         ToolPill("движок", true, "Kotlin")
       }
 
@@ -569,6 +570,66 @@ fun WpsPixieSection(
           modifier = Modifier
             .fillMaxWidth()
             .padding(12.dp)
+            .testTag("linux_panel"),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Linux окружение · Alpine",
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            ToolPill("linux", state.linuxReady, if (state.linuxReady) "Alpine" else null)
+          }
+          Text(
+            text = "Внутри APK: Alpine Linux, Python 3, wifite, aircrack-ng. " +
+              "Распаковка нужна один раз (около 50 МБ). Нужен root.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Button(
+            onClick = onPrepareLinux,
+            enabled = !state.isLinuxPreparing && !busy,
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("linux_prepare_button"),
+            shape = MaterialTheme.shapes.medium,
+          ) {
+            if (state.isLinuxPreparing) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary,
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(text = "Распаковка…")
+            } else {
+              Text(text = if (state.linuxReady) "Проверить окружение" else "Подготовить окружение")
+            }
+          }
+          if (!state.linuxStatus.isNullOrBlank()) {
+            Text(
+              text = state.linuxStatus,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      }
+
+      Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = diagColors.mutedSurface,
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.dp)
             .testTag("wifite_panel"),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -582,11 +643,11 @@ fun WpsPixieSection(
               style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
               color = MaterialTheme.colorScheme.onSurface,
             )
-            ToolPill("wifite", tools.hasWifite, tools.wifite?.sourceLabel)
+            ToolPill("wifite", tools.hasWifite, tools.wifiteSourceLabel)
           }
           Text(
             text = "Атакует выбранную сеть: ловит рукопожатие и подбирает пароль по словарю. " +
-              "wifite — внешний Python-скрипт, в приложении его нет.",
+              "Работает из встроенного Alpine или из Termux.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

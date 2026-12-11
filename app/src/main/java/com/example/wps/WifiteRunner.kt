@@ -2,6 +2,7 @@ package com.example.wps
 
 import com.example.DiagnosticLogger
 import com.example.ShellExecutor
+import com.example.linux.LinuxEnvironment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -20,14 +21,14 @@ data class WifiteResult(
 )
 
 /**
- * Запуск внешнего wifite по выбранной сети:
+ * Запуск wifite по выбранной сети:
  * `wifite -i <iface> -b <BSSID> [-c CH] --wpa --no-wps --kill --nodeauths --dict <словарь>`.
  *
- * wifite — Python-скрипт, поэтому в APK он не входит. Ищем его в Termux / NetHunter / системных путях.
- * wifite сам управляет monitor mode и требует airodump-ng из пакета aircrack-ng.
+ * Сначала пробует встроенное Linux-окружение (Alpine + Python + wifite), затем wifite из Termux.
  */
 class WifiteRunner(
   private val shellExecutor: ShellExecutor,
+  private val linuxEnvironment: LinuxEnvironment? = null,
 ) {
   companion object {
     const val WORK_DIR = "/data/local/tmp/wm_wifite"
@@ -97,24 +98,40 @@ class WifiteRunner(
     if (!BSSID_REGEX.matches(bssid)) return@withContext fail("Некорректный BSSID: $bssid")
     if (!File(wordlistPath).isFile) return@withContext fail("Словарь не найден: $wordlistPath")
 
-    val wifite = shellExecutor.findTool("wifite")
-    if (!wifite.isAvailable) {
+    val linuxReady = linuxEnvironment?.isPrepared() == true
+    val termuxWifite = if (linuxReady) null else shellExecutor.findTool("wifite")
+    if (!linuxReady && termuxWifite?.isAvailable != true) {
       return@withContext fail(
-        "wifite не найден. Это Python-скрипт: в APK его нет. " +
-          "Установите в Termux: pkg install wifite (или в NetHunter chroot).",
+        "wifite не найден. Подготовьте встроенное Linux-окружение в панели WPS " +
+          "или установите wifite в Termux: pkg install wifite.",
       )
     }
 
-    val args = buildArgs(iface, bssid, channel, wordlistPath)
-    val baseCmd = wifite.formatInvocation(args)
-    val cmd = if (wifite.chrootRoot == null) {
-      "mkdir -p \"$WORK_DIR\" 2>/dev/null; cd \"$WORK_DIR\" 2>/dev/null; $baseCmd"
+    val dictPath = if (linuxReady) {
+      onLine("[linux] Словарь копируется во встроенное окружение…")
+      linuxEnvironment?.copyInto(wordlistPath, "wordlist.txt")
+        ?: return@withContext fail("Не удалось скопировать словарь в Linux-окружение.")
     } else {
-      baseCmd
+      wordlistPath
     }
 
-    logger?.logBefore("wifite: $cmd")
-    onLine("$ $cmd")
+    val args = buildArgs(iface, bssid, channel, dictPath)
+    val cmd = if (linuxReady) {
+      onLine("[linux] Запуск wifite во встроенном Alpine (chroot).")
+      linuxEnvironment?.wrap("cd /root && /usr/bin/wifite $args")
+        ?: return@withContext fail("Linux-окружение недоступно.")
+    } else {
+      val base = termuxWifite?.formatInvocation(args) ?: return@withContext fail("wifite не найден.")
+      if (termuxWifite.chrootRoot == null) {
+        "mkdir -p \"$WORK_DIR\" 2>/dev/null; cd \"$WORK_DIR\" 2>/dev/null; $base"
+      } else {
+        base
+      }
+    }
+
+    val displayCmd = if (linuxReady) "chroot ${LinuxEnvironment.ROOT_DIR} wifite $args" else cmd
+    logger?.logBefore("wifite: $displayCmd")
+    onLine("$ $args")
 
     val collected = StringBuilder()
     val handle = shellExecutor.startStreamingRoot(
@@ -127,7 +144,7 @@ class WifiteRunner(
       onStderrLine = { line ->
         if (line.isNotBlank()) {
           synchronized(collected) { collected.append(line).append('\n') }
-          onLine(line)
+          onLine("[stderr] $line")
         }
       },
     )
@@ -161,9 +178,9 @@ class WifiteRunner(
 
     val lower = raw.lowercase()
     val message = when {
-      lower.isBlank() -> "wifite не вернул вывод. Проверьте, что скрипт запускается в Termux."
+      lower.isBlank() -> "wifite не вернул вывод. Проверьте Linux-окружение или Termux."
       lower.contains("no such file") || lower.contains("not found") ->
-        "wifite не смог запуститься: проверьте python и airodump-ng в Termux."
+        "wifite не смог запуститься: проверьте python и airodump-ng."
       lower.contains("no handshake") ->
         "wifite не поймал рукопожатие. Подойдите ближе к роутеру и повторите."
       else -> "wifite завершился без ключа. Смотрите вывод ниже."

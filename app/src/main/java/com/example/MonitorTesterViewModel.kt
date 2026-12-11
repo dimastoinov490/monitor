@@ -23,6 +23,7 @@ import com.example.wps.AircrackResult
 import com.example.wps.PixieAttackMode
 import com.example.wps.PixieAttackResult
 import com.example.wps.WpsAccessPoint
+import com.example.linux.LinuxEnvironment
 import com.example.wps.WifiteResult
 import com.example.wps.WifiteRunner
 import com.example.wps.WpsAttackManager
@@ -139,6 +140,9 @@ data class WpsUiState(
   val crackLog: List<String> = emptyList(),
   val isWifiteRunning: Boolean = false,
   val wifiteResult: WifiteResult? = null,
+  val linuxReady: Boolean = false,
+  val isLinuxPreparing: Boolean = false,
+  val linuxStatus: String? = null,
 ) {
   val selectedAccessPoint: WpsAccessPoint?
     get() = accessPoints.firstOrNull { it.bssid == selectedBssid }
@@ -239,7 +243,8 @@ class MonitorTesterViewModel(
   private val safeManagedRestorer = SafeManagedRestorer(shellExecutor, modeController)
   private val wpsManager = WpsAttackManager(shellExecutor, binaryExtractor)
   private val aircrackCracker = AircrackCracker(shellExecutor, binaryExtractor)
-  private val wifiteRunner = WifiteRunner(shellExecutor)
+  private val linuxEnvironment = LinuxEnvironment(shellExecutor)
+  private val wifiteRunner = WifiteRunner(shellExecutor, linuxEnvironment)
   private var wpsJob: Job? = null
   private var crackJob: Job? = null
   private val modeTestEngine = ModeTestEngine(
@@ -338,7 +343,72 @@ class MonitorTesterViewModel(
   fun refreshWpsTools() {
     viewModelScope.launch {
       val tools = wpsManager.resolveTools()
-      _uiState.update { it.copy(wps = it.wps.copy(tools = tools)) }
+      val linuxReady = linuxEnvironment.isPrepared()
+      _uiState.update {
+        it.copy(
+          wps = it.wps.copy(
+            tools = tools.copy(linuxReady = linuxReady),
+            linuxReady = linuxReady,
+          ),
+        )
+      }
+    }
+  }
+
+  /** Один раз распаковывает встроенное Alpine-окружение (Python, wifite, aircrack-ng). */
+  fun prepareLinuxEnvironment() {
+    val ctx = appContext ?: run {
+      appendWpsCrackLog(listOf("Нет доступа к файлам приложения: окружение не распаковать."))
+      return
+    }
+    if (_uiState.value.wps.isLinuxPreparing) return
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(wps = it.wps.copy(isLinuxPreparing = true, linuxStatus = "Распаковка Alpine…"))
+      }
+      try {
+        val result = linuxEnvironment.prepare(
+          context = ctx,
+          logger = logger,
+          onLine = { line -> appendWpsCrackLog(listOf(line)) },
+        )
+        val ready = result.success
+        val check = if (ready) linuxEnvironment.selfCheck() else null
+        val checkNote = check?.let { res ->
+          val text = listOf(res.stdout, res.stderr).filter { it.isNotBlank() }.joinToString("\n").trim()
+          if (text.isBlank()) "самопроверка без вывода" else text.lineSequence().firstOrNull() ?: ""
+        }
+        _uiState.update {
+          it.copy(
+            wps = it.wps.copy(
+              isLinuxPreparing = false,
+              linuxReady = ready,
+              linuxStatus = if (ready) {
+                "Окружение готово · ${result.message}${checkNote?.let { note -> " · $note" } ?: ""}"
+              } else {
+                result.message
+              },
+            ),
+          )
+        }
+        appendWpsCrackLog(
+          listOf(
+            if (ready) "[linux] Готово за ${result.elapsedMs / 1000} с" else "[linux] Ошибка: ${result.message}",
+          ) + listOfNotNull(checkNote),
+        )
+        if (ready) refreshWpsTools()
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        _uiState.update {
+          it.copy(
+            wps = it.wps.copy(
+              isLinuxPreparing = false,
+              linuxStatus = "Ошибка окружения: ${e.message ?: e::class.java.simpleName}",
+            ),
+          )
+        }
+      }
     }
   }
 
