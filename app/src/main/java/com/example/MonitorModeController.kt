@@ -871,7 +871,7 @@ class MonitorModeController(
       "pkill -INT -f \"tcpdump.*$iface\" 2>/dev/null || killall -INT tcpdump 2>/dev/null || true; " +
         "pkill -INT -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || killall -INT aireplay-ng 2>/dev/null || killall -INT libaireplay-ng.so 2>/dev/null || true; " +
         "pkill -INT -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -INT hostapd 2>/dev/null || killall -INT libhostapd.so 2>/dev/null || true; " +
-        "pkill -INT -f \"(wash|reaver|pixiewps|aircrack-ng)\" 2>/dev/null || true"
+        "pkill -INT -f \"(wash|reaver|pixiewps|aircrack-ng|wifite)\" 2>/dev/null || true"
     val intRes = shellExecutor.executeRoot(sigIntCmd, timeoutMs = 3_000L)
     logger?.logAfter(intRes, stepLabel = stepLabel)
 
@@ -881,7 +881,7 @@ class MonitorModeController(
     // Проверяем оставшиеся процессы и добиваем через SIGKILL до полного отсутствия
     repeat(3) { attempt ->
       val aliveCheck = shellExecutor.executeRoot(
-        "pgrep -f \"(tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd|wash|reaver|pixiewps|aircrack-ng).*$iface|tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd|wash|reaver|pixiewps|aircrack-ng\" >/dev/null 2>&1 && echo ALIVE || echo DEAD",
+        "pgrep -f \"(tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd|wash|reaver|pixiewps|aircrack-ng|wifite).*$iface|tcpdump|aireplay-ng|libaireplay-ng|hostapd|libhostapd|wash|reaver|pixiewps|aircrack-ng|wifite\" >/dev/null 2>&1 && echo ALIVE || echo DEAD",
         timeoutMs = 1_500L,
       )
       if (!aliveCheck.stdout.contains("ALIVE")) return
@@ -889,7 +889,7 @@ class MonitorModeController(
         "pkill -KILL -f \"tcpdump.*$iface\" 2>/dev/null || killall -KILL tcpdump 2>/dev/null || true; " +
           "pkill -KILL -f \"(aireplay-ng|libaireplay-ng).*$iface\" 2>/dev/null || killall -KILL aireplay-ng 2>/dev/null || killall -KILL libaireplay-ng.so 2>/dev/null || true; " +
           "pkill -KILL -f \"(hostapd|libhostapd)\" 2>/dev/null || killall -KILL hostapd 2>/dev/null || killall -KILL libhostapd.so 2>/dev/null || true; " +
-          "pkill -KILL -f \"(wash|reaver|pixiewps|aircrack-ng)\" 2>/dev/null || true"
+          "pkill -KILL -f \"(wash|reaver|pixiewps|aircrack-ng|wifite)\" 2>/dev/null || true"
       val killRes = shellExecutor.executeRoot(killCmd, timeoutMs = 2_000L)
       logger?.logAfter(killRes, summaryNote = "SIGKILL оставшихся процессов (попытка ${attempt + 1})", stepLabel = stepLabel)
       delay(200L)

@@ -23,6 +23,8 @@ import com.example.wps.AircrackResult
 import com.example.wps.PixieAttackMode
 import com.example.wps.PixieAttackResult
 import com.example.wps.WpsAccessPoint
+import com.example.wps.WifiteResult
+import com.example.wps.WifiteRunner
 import com.example.wps.WpsAttackManager
 import com.example.wps.WpsToolSet
 import com.example.wps.toWpsAccessPoint
@@ -135,6 +137,8 @@ data class WpsUiState(
   val isCracking: Boolean = false,
   val crackResult: AircrackResult? = null,
   val crackLog: List<String> = emptyList(),
+  val isWifiteRunning: Boolean = false,
+  val wifiteResult: WifiteResult? = null,
 ) {
   val selectedAccessPoint: WpsAccessPoint?
     get() = accessPoints.firstOrNull { it.bssid == selectedBssid }
@@ -235,6 +239,7 @@ class MonitorTesterViewModel(
   private val safeManagedRestorer = SafeManagedRestorer(shellExecutor, modeController)
   private val wpsManager = WpsAttackManager(shellExecutor, binaryExtractor)
   private val aircrackCracker = AircrackCracker(shellExecutor, binaryExtractor)
+  private val wifiteRunner = WifiteRunner(shellExecutor)
   private var wpsJob: Job? = null
   private var crackJob: Job? = null
   private val modeTestEngine = ModeTestEngine(
@@ -548,6 +553,79 @@ class MonitorTesterViewModel(
       } finally {
         _uiState.update { it.copy(wps = it.wps.copy(isCracking = false)) }
       }
+    }
+  }
+
+  /**
+   * wifite по выбранной сети: внешний Python-скрипт из Termux/NetHunter.
+   * Запускает WPA-атаку с рукопожатием и словарём, вывод идёт в лог aircrack/wifite.
+   */
+  fun startWifiteNetwork() {
+    val snapshot = _uiState.value
+    if (snapshot.wps.isAttacking || snapshot.wps.isCracking || snapshot.wps.isWifiteRunning || snapshot.wps.isScanning) return
+    if (modeController.isSwitchInProgress || snapshot.isRunningDiagnostics) return
+    val ap = snapshot.wps.selectedAccessPoint
+    if (ap == null) {
+      appendWpsCrackLog(listOf("Выберите сеть для wifite."))
+      return
+    }
+    crackJob?.cancel()
+    crackJob = viewModelScope.launch {
+      val job = coroutineContext[Job]
+      _uiState.update {
+        it.copy(
+          wps = it.wps.copy(
+            isWifiteRunning = true,
+            wifiteResult = null,
+            crackLog = emptyList(),
+            status = "wifite: подготовка ${ap.displayName}…",
+          ),
+        )
+      }
+      try {
+        val wordlist = ensureWordlistPath()
+        if (wordlist == null) {
+          appendWpsCrackLog(listOf("Словарь недоступен: не удалось подготовить common.txt"))
+          return@launch
+        }
+        val target = ensureMonitorForWps("wifite") ?: return@launch
+        monitorScanner.stop(logger)
+        val iface = target.first.interfaceName
+        if (iface.isNullOrBlank()) return@launch
+        _uiState.update { it.copy(wps = it.wps.copy(status = "wifite: атака ${ap.displayName}…")) }
+        val result = wifiteRunner.run(
+          scope = this,
+          iface = iface,
+          bssid = ap.bssid,
+          channel = ap.channel,
+          wordlistPath = wordlist,
+          logger = logger,
+          onLine = { line -> appendWpsCrackLog(listOf(line)) },
+          isCancelled = { job?.isActive != true },
+        )
+        _uiState.update { it.copy(wps = it.wps.copy(wifiteResult = result, status = result.message)) }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        appendWpsCrackLog(listOf("Ошибка wifite: ${e.message ?: e::class.java.simpleName}"))
+        _uiState.update { it.copy(wps = it.wps.copy(status = "Ошибка wifite")) }
+      } finally {
+        _uiState.update { it.copy(wps = it.wps.copy(isWifiteRunning = false)) }
+      }
+    }
+  }
+
+  fun cancelWifite() {
+    crackJob?.cancel()
+    crackJob = null
+    _uiState.update {
+      it.copy(wps = it.wps.copy(isWifiteRunning = false, status = "wifite остановлен"))
+    }
+    viewModelScope.launch {
+      shellExecutor.executeRoot(
+        "pkill -INT -f wifite 2>/dev/null || true",
+        timeoutMs = 2_000L,
+      )
     }
   }
 
@@ -1559,7 +1637,7 @@ class MonitorTesterViewModel(
         state.copy(wps = state.wps.copy(isScanning = false, isAttacking = false, isCracking = false))
       }
       shellExecutor.executeRoot(
-        "pkill -INT -f \"(wash|reaver|pixiewps|aircrack-ng)\" 2>/dev/null || true",
+        "pkill -INT -f \"(wash|reaver|pixiewps|aircrack-ng|wifite)\" 2>/dev/null || true",
         timeoutMs = 2_000L,
       )
       try {

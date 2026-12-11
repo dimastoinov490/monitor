@@ -52,15 +52,19 @@ data class WpsToolSet(
   val reaver: ToolLocation? = null,
   val pixiewps: ToolLocation? = null,
   val aircrack: ToolLocation? = null,
+  /** wifite — внешний Python-скрипт (Termux / NetHunter), в APK его нет. */
+  val wifite: ToolLocation? = null,
   val washDetail: String = "",
   val reaverDetail: String = "",
   val pixiewpsDetail: String = "",
   val aircrackDetail: String = "",
+  val wifiteDetail: String = "",
 ) {
   val canScan: Boolean get() = wash?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
   val canAttack: Boolean get() = reaver?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
   val hasPixiewps: Boolean get() = pixiewps?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
   val canCrack: Boolean get() = aircrack?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
+  val hasWifite: Boolean get() = wifite?.let { it.isAvailable && it.missingSharedLib.isNullOrBlank() } == true
 }
 
 data class WpsScanResult(
@@ -122,15 +126,23 @@ class WpsAttackManager(
     val reaver = binaryExtractor.resolveReaver(shellExecutor)
     val pixiewps = binaryExtractor.resolvePixiewps(shellExecutor)
     val aircrack = binaryExtractor.resolveAircrack(shellExecutor)
+    val wifite = shellExecutor.findTool("wifite")
     WpsToolSet(
       wash = wash.toolLocation,
       reaver = reaver.toolLocation,
       pixiewps = pixiewps.toolLocation,
       aircrack = aircrack.toolLocation,
+      wifite = wifite.takeIf { it.isAvailable },
       washDetail = wash.detailMessage,
       reaverDetail = reaver.detailMessage,
       pixiewpsDetail = pixiewps.detailMessage,
       aircrackDetail = aircrack.detailMessage,
+      wifiteDetail = if (wifite.isAvailable) {
+        "Найден wifite (${wifite.sourceLabel}): ${wifite.path}"
+      } else {
+        "wifite не найден. wifite — это Python-скрипт: в APK его нет. " +
+          "Установите его в Termux: pkg install wifite (или в NetHunter chroot)."
+      },
     )
   }
 

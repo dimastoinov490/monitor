@@ -81,6 +81,8 @@ fun WpsPixieSection(
   onSelect: (String) -> Unit,
   onAttack: (PixieAttackMode) -> Unit,
   onCrackNetwork: () -> Unit = {},
+  onWifite: () -> Unit = {},
+  onCancelWifite: () -> Unit = {},
   onPickCapture: (Uri) -> Unit = {},
   onPickWordlist: (Uri) -> Unit = {},
   onUseBuiltinWordlist: () -> Unit = {},
@@ -89,7 +91,7 @@ fun WpsPixieSection(
   modifier: Modifier = Modifier,
 ) {
   val diagColors = LocalDiagnosticColors.current
-  val busy = state.isScanning || state.isAttacking || state.isCracking
+  val busy = state.isScanning || state.isAttacking || state.isCracking || state.isWifiteRunning
   var attackMode by rememberSaveable { mutableStateOf(PixieAttackMode.DUST) }
   var lockPlus by rememberSaveable { mutableStateOf(false) }
   var actionTarget by remember { mutableStateOf<WpsAccessPoint?>(null) }
@@ -173,6 +175,7 @@ fun WpsPixieSection(
         ToolPill("reaver", tools.canAttack, tools.reaver?.sourceLabel)
         ToolPill("wash", tools.canScan, tools.wash?.sourceLabel)
         ToolPill("pixiewps", tools.hasPixiewps, tools.pixiewps?.sourceLabel)
+        ToolPill("wifite", tools.hasWifite, tools.wifite?.sourceLabel)
         ToolPill("движок", true, "Kotlin")
       }
 
@@ -558,9 +561,157 @@ fun WpsPixieSection(
         }
       }
 
+      Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = diagColors.mutedSurface,
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.dp)
+            .testTag("wifite_panel"),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "wifite · всё сразу",
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            ToolPill("wifite", tools.hasWifite, tools.wifite?.sourceLabel)
+          }
+          Text(
+            text = "Атакует выбранную сеть: ловит рукопожатие и подбирает пароль по словарю. " +
+              "wifite — внешний Python-скрипт, в приложении его нет.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Button(
+              onClick = onWifite,
+              enabled = !busy && tools.hasWifite && state.selectedAccessPoint != null,
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("wifite_run_button"),
+              shape = MaterialTheme.shapes.medium,
+            ) {
+              if (state.isWifiteRunning) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = "wifite…")
+              } else {
+                Text(text = "Запустить wifite")
+              }
+            }
+            OutlinedButton(
+              onClick = onCancelWifite,
+              enabled = state.isWifiteRunning,
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("wifite_cancel_button"),
+              shape = MaterialTheme.shapes.medium,
+            ) {
+              Text(text = "Стоп")
+            }
+          }
+          if (!tools.hasWifite && tools.wifiteDetail.isNotBlank()) {
+            HintBox(
+              text = tools.wifiteDetail,
+              color = diagColors.warning,
+              background = diagColors.warningContainer,
+            )
+          }
+          state.wifiteResult?.let { result ->
+            val accent = if (result.success) diagColors.success else diagColors.error
+            Surface(
+              shape = MaterialTheme.shapes.small,
+              color = if (result.success) diagColors.successContainer else diagColors.errorContainer,
+              border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+            ) {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(10.dp)
+                  .testTag("wifite_result"),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Text(
+                  text = if (result.success) "wifite нашёл ключ" else "Результат wifite",
+                  style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                  color = accent,
+                )
+                result.key?.let { key ->
+                  SelectionContainer {
+                    Text(
+                      text = "WPA: $key",
+                      style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                      ),
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                  }
+                }
+                result.wpsPin?.let { pin ->
+                  SelectionContainer {
+                    Text(
+                      text = "WPS PIN: $pin",
+                      style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                  }
+                }
+                Text(
+                  text = "${result.message} · ${result.elapsedMs / 1000} с",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+          if (state.isWifiteRunning && state.crackLog.isNotEmpty()) {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 90.dp, max = 200.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(8.dp),
+            ) {
+              SelectionContainer {
+                Text(
+                  text = state.crackLog.joinToString("\n"),
+                  style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                  ),
+                  color = MaterialTheme.colorScheme.onSurface,
+                  modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+              }
+            }
+          }
+        }
+      }
+
       actionTarget?.let { ap ->
         WpsActionDialog(
           ap = ap,
+          wifiteAvailable = tools.hasWifite,
           onDismiss = { actionTarget = null },
           onPixieDust = {
             actionTarget = null
@@ -575,6 +726,10 @@ fun WpsPixieSection(
           onAircrack = {
             actionTarget = null
             onCrackNetwork()
+          },
+          onWifite = {
+            actionTarget = null
+            onWifite()
           },
         )
       }
@@ -678,6 +833,8 @@ fun WpsActionDialog(
   onPixieDust: () -> Unit,
   onForce: () -> Unit,
   onAircrack: () -> Unit,
+  wifiteAvailable: Boolean = false,
+  onWifite: () -> Unit = {},
 ) {
   val diagColors = LocalDiagnosticColors.current
   AlertDialog(
@@ -729,6 +886,17 @@ fun WpsActionDialog(
           shape = MaterialTheme.shapes.medium,
         ) {
           Text(text = "aircrack-ng: захват и словарь")
+        }
+        OutlinedButton(
+          onClick = onWifite,
+          enabled = wifiteAvailable,
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("wps_action_wifite"),
+          shape = MaterialTheme.shapes.medium,
+        ) {
+          Text(text = if (wifiteAvailable) "wifite: всё сразу" else "wifite: не установлен")
         }
       }
     },
