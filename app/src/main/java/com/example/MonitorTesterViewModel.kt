@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.example.wps.AircrackCracker
 import com.example.wps.AircrackResult
+import com.example.wps.PixieAttackMode
 import com.example.wps.PixieAttackResult
 import com.example.wps.WpsAccessPoint
 import com.example.wps.WpsAttackManager
@@ -379,7 +380,10 @@ class MonitorTesterViewModel(
     }
   }
 
-  fun startPixieDustAttack(ignoreLocks: Boolean = false) {
+  fun startPixieDustAttack(
+    mode: PixieAttackMode = PixieAttackMode.DUST,
+    ignoreLocks: Boolean = false,
+  ) {
     val snapshot = _uiState.value
     if (snapshot.wps.isAttacking || snapshot.wps.isScanning) return
     if (modeController.isSwitchInProgress || snapshot.isRunningDiagnostics) return
@@ -390,7 +394,7 @@ class MonitorTesterViewModel(
     }
     wpsJob?.cancel()
     wpsJob = viewModelScope.launch {
-      val target = ensureMonitorForWps("Pixie Dust") ?: return@launch
+      val target = ensureMonitorForWps(mode.label) ?: return@launch
       monitorScanner.stop(logger)
       val iface = target.first.interfaceName ?: return@launch
       target.second["iw"]?.takeIf { it.isAvailable }?.let { iw ->
@@ -408,7 +412,7 @@ class MonitorTesterViewModel(
             isAttacking = true,
             result = null,
             log = emptyList(),
-            status = "Pixie Dust: ${ap.displayName} (${ap.bssid})…",
+            status = "${mode.label}: ${ap.displayName} (${ap.bssid})…",
           ),
         )
       }
@@ -417,6 +421,7 @@ class MonitorTesterViewModel(
           iface = iface,
           bssid = ap.bssid,
           channel = ap.channel,
+          mode = mode,
           ignoreLocks = ignoreLocks,
           logger = logger,
           onLine = { line -> appendWpsLog(listOf(line)) },

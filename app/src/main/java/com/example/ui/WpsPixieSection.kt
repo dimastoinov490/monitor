@@ -41,6 +41,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.WpsUiState
+import com.example.wps.PixieAttackMode
 import com.example.wps.WpsAccessPoint
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalDiagnosticColors
@@ -68,7 +73,7 @@ fun WpsPixieSection(
   onScan: () -> Unit,
   onCancel: () -> Unit,
   onSelect: (String) -> Unit,
-  onAttack: (Boolean) -> Unit,
+  onAttack: (PixieAttackMode) -> Unit,
   onPickCapture: (Uri) -> Unit = {},
   onPickWordlist: (Uri) -> Unit = {},
   onUseBuiltinWordlist: () -> Unit = {},
@@ -78,6 +83,8 @@ fun WpsPixieSection(
 ) {
   val diagColors = LocalDiagnosticColors.current
   val busy = state.isScanning || state.isAttacking || state.isCracking
+  var attackMode by rememberSaveable { mutableStateOf(PixieAttackMode.DUST) }
+  var lockPlus by rememberSaveable { mutableStateOf(false) }
   val tools = state.tools
   val capturePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     uri?.let(onPickCapture)
@@ -226,13 +233,56 @@ fun WpsPixieSection(
         }
       }
 
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+          text = "Вариант атаки",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          FilterChip(
+            selected = attackMode == PixieAttackMode.DUST && !lockPlus,
+            onClick = { attackMode = PixieAttackMode.DUST },
+            enabled = !busy,
+            label = { Text("Pixie Dust", style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("wps_mode_dust"),
+          )
+          FilterChip(
+            selected = attackMode == PixieAttackMode.FORCE && !lockPlus,
+            onClick = { attackMode = PixieAttackMode.FORCE },
+            enabled = !busy,
+            label = { Text("Pixie Dust Force", style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("wps_mode_force"),
+          )
+          FilterChip(
+            selected = lockPlus,
+            onClick = { lockPlus = !lockPlus },
+            enabled = !busy,
+            label = { Text("lock+", style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("wps_attack_force_button"),
+          )
+        }
+        Text(
+          text = if (attackMode == PixieAttackMode.FORCE) {
+            "Force: pixiewps --force — полный перебор даты для RTL819x. Дольше, но ловит точки, которые не сработали обычным режимом."
+          } else {
+            "Обычный Pixie Dust: reaver -K 1, режимы Ralink / eCos / RTL819x."
+          },
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Button(
-          onClick = { onAttack(false) },
+          onClick = { onAttack(attackMode) },
           enabled = !busy && tools.canAttack && state.selectedAccessPoint != null,
           modifier = Modifier
             .weight(1f)
@@ -251,7 +301,7 @@ fun WpsPixieSection(
               color = MaterialTheme.colorScheme.onPrimary,
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(text = "Pixie Dust…")
+            Text(text = if (attackMode == PixieAttackMode.FORCE) "Pixie Dust Force…" else "Pixie Dust…")
           } else {
             Icon(
               imageVector = Icons.Rounded.PlayArrow,
@@ -259,16 +309,9 @@ fun WpsPixieSection(
               modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(text = "Pixie Dust атака")
+            Text(text = if (attackMode == PixieAttackMode.FORCE) "Запустить Force" else "Pixie Dust атака")
           }
         }
-        FilterChip(
-          selected = false,
-          onClick = { onAttack(true) },
-          enabled = !busy && tools.canAttack && state.selectedAccessPoint != null,
-          label = { Text("lock+", style = MaterialTheme.typography.labelSmall) },
-          modifier = Modifier.testTag("wps_attack_force_button"),
-        )
       }
 
       Surface(
