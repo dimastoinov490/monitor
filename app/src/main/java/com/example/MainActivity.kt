@@ -239,7 +239,10 @@ fun MonitorTesterScreen(
                 onSortOrderChange = { viewModel.setSortOrder(it) },
                 onToggleHoppingPause = { viewModel.toggleHoppingPaused() },
                 onToggleChannelLock = { viewModel.toggleChannelLock(it) },
-                wpsEnabledBssids = uiState.wps.accessPoints.map { it.bssid }.toSet(),
+                wpsEnabledBssids = (uiState.wps.androidAccessPoints + uiState.wps.monitorAccessPoints)
+                  .map { it.bssid }
+                  .toSet(),
+                onSelectForWps = { viewModel.prepareWpsFromNetwork(it) },
               )
             }
             item {
@@ -248,9 +251,11 @@ fun MonitorTesterScreen(
                 toolsReady = !uiState.isRunningDiagnostics && !uiState.isRestoringManagedMode,
                 onRefreshTools = { viewModel.refreshWpsTools() },
                 onScan = { viewModel.scanWpsNetworks() },
+                onScanSource = { viewModel.setWpsScanSource(it) },
                 onCancel = { viewModel.cancelWps() },
                 onSelect = { viewModel.selectWpsAccessPoint(it) },
                 onAttack = { mode -> viewModel.startPixieDustAttack(mode) },
+                onCrackNetwork = { viewModel.startNetworkCrack() },
                 onPickCapture = { uri -> viewModel.pickAircrackCapture(uri) },
                 onPickWordlist = { uri -> viewModel.pickAircrackWordlist(uri) },
                 onUseBuiltinWordlist = { viewModel.useBuiltinWordlist() },
@@ -351,7 +356,10 @@ fun MonitorTesterScreen(
                 onSortOrderChange = { viewModel.setSortOrder(it) },
                 onToggleHoppingPause = { viewModel.toggleHoppingPaused() },
                 onToggleChannelLock = { viewModel.toggleChannelLock(it) },
-                wpsEnabledBssids = uiState.wps.accessPoints.map { it.bssid }.toSet(),
+                wpsEnabledBssids = (uiState.wps.androidAccessPoints + uiState.wps.monitorAccessPoints)
+                  .map { it.bssid }
+                  .toSet(),
+                onSelectForWps = { viewModel.prepareWpsFromNetwork(it) },
               )
             }
             item {
@@ -360,9 +368,11 @@ fun MonitorTesterScreen(
                 toolsReady = !uiState.isRunningDiagnostics && !uiState.isRestoringManagedMode,
                 onRefreshTools = { viewModel.refreshWpsTools() },
                 onScan = { viewModel.scanWpsNetworks() },
+                onScanSource = { viewModel.setWpsScanSource(it) },
                 onCancel = { viewModel.cancelWps() },
                 onSelect = { viewModel.selectWpsAccessPoint(it) },
                 onAttack = { mode -> viewModel.startPixieDustAttack(mode) },
+                onCrackNetwork = { viewModel.startNetworkCrack() },
                 onPickCapture = { uri -> viewModel.pickAircrackCapture(uri) },
                 onPickWordlist = { uri -> viewModel.pickAircrackWordlist(uri) },
                 onUseBuiltinWordlist = { viewModel.useBuiltinWordlist() },

@@ -825,6 +825,7 @@ fun MonitorNetworksSection(
   onToggleHoppingPause: () -> Unit,
   onToggleChannelLock: (Int?) -> Unit,
   wpsEnabledBssids: Set<String> = emptySet(),
+  onSelectForWps: (ScannedWifiNetwork) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val diagColors = LocalDiagnosticColors.current
@@ -1047,6 +1048,7 @@ fun MonitorNetworksSection(
               isChannelLocked = scanner.lockedChannel != null && scanner.lockedChannel == net.channel,
               hasWps = wpsEnabledBssids.contains(net.bssid),
               onLockChannel = { ch -> onToggleChannelLock(ch) },
+              onSelectForWps = { onSelectForWps(net) },
             )
           }
         }
@@ -1097,6 +1099,7 @@ private fun ScannedNetworkRow(
   isChannelLocked: Boolean,
   hasWps: Boolean,
   onLockChannel: (Int?) -> Unit,
+  onSelectForWps: () -> Unit = {},
 ) {
   val diagColors = LocalDiagnosticColors.current
   val rssi = network.rssiDbm
@@ -1192,6 +1195,15 @@ private fun ScannedNetworkRow(
           color = encColor,
           background = encBg,
         )
+        TextButton(
+          onClick = onSelectForWps,
+          contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+          modifier = Modifier
+            .padding(start = 4.dp)
+            .testTag("network_wps_button"),
+        ) {
+          Text(text = "WPS", style = MaterialTheme.typography.labelSmall)
+        }
       }
 
       Text(

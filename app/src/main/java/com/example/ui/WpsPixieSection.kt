@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.WpsScanSource
 import com.example.WpsUiState
 import com.example.wps.PixieAttackMode
 import com.example.wps.WpsAccessPoint
@@ -73,9 +76,11 @@ fun WpsPixieSection(
   toolsReady: Boolean,
   onRefreshTools: () -> Unit,
   onScan: () -> Unit,
+  onScanSource: (WpsScanSource) -> Unit = {},
   onCancel: () -> Unit,
   onSelect: (String) -> Unit,
   onAttack: (PixieAttackMode) -> Unit,
+  onCrackNetwork: () -> Unit = {},
   onPickCapture: (Uri) -> Unit = {},
   onPickWordlist: (Uri) -> Unit = {},
   onUseBuiltinWordlist: () -> Unit = {},
@@ -87,6 +92,7 @@ fun WpsPixieSection(
   val busy = state.isScanning || state.isAttacking || state.isCracking
   var attackMode by rememberSaveable { mutableStateOf(PixieAttackMode.DUST) }
   var lockPlus by rememberSaveable { mutableStateOf(false) }
+  var actionTarget by remember { mutableStateOf<WpsAccessPoint?>(null) }
   val tools = state.tools
   val capturePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     uri?.let(onPickCapture)
@@ -174,6 +180,22 @@ fun WpsPixieSection(
         HintBox(text = tools.reaverDetail, color = diagColors.warning, background = diagColors.warningContainer)
       }
 
+      // Два источника списка: быстрый системный скан Android и wash в monitor mode.
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        WpsScanSource.values().forEach { source ->
+          FilterChip(
+            selected = state.scanSource == source,
+            onClick = { onScanSource(source) },
+            enabled = !busy,
+            label = { Text(source.label, style = MaterialTheme.typography.labelSmall) },
+            modifier = Modifier.testTag("wps_source_${source.name.lowercase()}"),
+          )
+        }
+      }
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -248,7 +270,10 @@ fun WpsPixieSection(
               ap = ap,
               selected = ap.bssid == state.selectedBssid,
               enabled = !busy,
-              onClick = { onSelect(ap.bssid) },
+              onClick = {
+                onSelect(ap.bssid)
+                actionTarget = ap
+              },
             )
           }
         }
@@ -533,6 +558,27 @@ fun WpsPixieSection(
         }
       }
 
+      actionTarget?.let { ap ->
+        WpsActionDialog(
+          ap = ap,
+          onDismiss = { actionTarget = null },
+          onPixieDust = {
+            actionTarget = null
+            attackMode = PixieAttackMode.DUST
+            onAttack(PixieAttackMode.DUST)
+          },
+          onForce = {
+            actionTarget = null
+            attackMode = PixieAttackMode.FORCE
+            onAttack(PixieAttackMode.FORCE)
+          },
+          onAircrack = {
+            actionTarget = null
+            onCrackNetwork()
+          },
+        )
+      }
+
       state.result?.let { result ->
         val accent = if (result.success) diagColors.success else diagColors.error
         val container = if (result.success) diagColors.successContainer else diagColors.errorContainer
@@ -622,6 +668,75 @@ fun WpsPixieSection(
       }
     }
   }
+}
+
+/** Выбор действия по выбранной сети: Pixie Dust, Force или aircrack-ng. */
+@Composable
+fun WpsActionDialog(
+  ap: WpsAccessPoint,
+  onDismiss: () -> Unit,
+  onPixieDust: () -> Unit,
+  onForce: () -> Unit,
+  onAircrack: () -> Unit,
+) {
+  val diagColors = LocalDiagnosticColors.current
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(text = ap.displayName) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = buildString {
+            append("MAC ")
+            append(ap.bssid)
+            ap.channel?.let { append(" · CH $it") }
+            ap.rssiDbm?.let { append(" · $it dBm") }
+            if (ap.securityLabel.isNotBlank()) append(" · ${ap.securityLabel}")
+          },
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Button(
+          onClick = onPixieDust,
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("wps_action_dust"),
+          shape = MaterialTheme.shapes.medium,
+        ) {
+          Text(text = "Pixie Dust")
+        }
+        Button(
+          onClick = onForce,
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("wps_action_force"),
+          shape = MaterialTheme.shapes.medium,
+          colors = ButtonDefaults.buttonColors(
+            containerColor = diagColors.warning,
+            contentColor = Color.White,
+          ),
+        ) {
+          Text(text = "Pixie Dust Force")
+        }
+        OutlinedButton(
+          onClick = onAircrack,
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag("wps_action_aircrack"),
+          shape = MaterialTheme.shapes.medium,
+        ) {
+          Text(text = "aircrack-ng: захват и словарь")
+        }
+      }
+    },
+    confirmButton = {},
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text(text = "Отмена") }
+    },
+  )
 }
 
 /** Карточка режима атаки: точка-радио, название и короткие пункты. */
