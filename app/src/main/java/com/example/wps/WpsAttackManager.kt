@@ -22,6 +22,10 @@ data class WpsAccessPoint(
   val wpsVersion: String,
   val locked: Boolean,
   val vendor: String,
+  /** Защита из системного скана Android (WPA2, WPA3…), если wash её не даёт. */
+  val securityLabel: String = "",
+  /** Точка найдена системным сканом Android, а не wash. */
+  val fromSystemScan: Boolean = false,
 ) {
   val displayName: String get() = ssid.ifBlank { "(скрытая)" }
 }
@@ -217,7 +221,9 @@ class WpsAttackManager(
     val args = buildString {
       append("-i \"$iface\" -b \"$bssid\" ")
       if (channel != null && channel > 0) append("-c $channel ")
-      append("-K -N -vvv")
+      // reaver ждёт значение у -K: именно "1" включает Pixie Dust.
+      // Без значения ("-K -N") reaver читает -N как аргумент -K, и атака не стартует.
+      append("-K 1 -N -vvv")
       if (ignoreLocks) append(" -L")
     }
     // reaver запускает pixiewps по имени: добавляем каталоги бинарников в PATH.

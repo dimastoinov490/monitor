@@ -59,6 +59,13 @@ class WifiMonitorScanner(
   private var channelHopJob: Job? = null
   private var currentIface: String = "wlan0"
   private var currentIwTool: ToolLocation? = null
+  private val blockText = StringBuilder()
+  private var blockBssid: String? = null
+  private val timestampPrefix = Regex("""^\d{2}:\d{2}:\d{2}""")
+  private val ieKeywords = listOf(
+    "RSN", "WPA", "Cipher", "Authentication", "SSID", "Vendor",
+    "BSS Load", "Country", "HT Capabilities", "VHT Capabilities", "HE Capabilities",
+  )
 
   fun buildAvailableChannels(hw: WifiHardwareInfo): List<Int> {
     val ch24 = hw.supportedChannels24Ghz.ifEmpty { DEFAULT_CHANNELS_24 }
@@ -83,7 +90,8 @@ class WifiMonitorScanner(
     networkCache.clear()
 
     val channels = buildAvailableChannels(hardware)
-    val cmd = tcpdumpTool.formatInvocation("-l -n -e -v -s 512 -i $iface")
+    // -v -v нужен, чтобы tcpdump печатал RSN/WPA Information Element (тип защиты).
+    val cmd = tcpdumpTool.formatInvocation("-l -n -e -v -v -s 512 -i $iface")
     logger?.logBefore("Запуск живого захвата 802.11 кадров ($cmd)")
 
     _state.update {
@@ -100,16 +108,7 @@ class WifiMonitorScanner(
     val handle = shellExecutor.startStreamingRoot(
       scope = scope,
       command = cmd,
-      onStdoutLine = { line ->
-        val parsed = WifiHardwareParser.parseTcpdump80211Line(
-          line = line,
-          nowMs = System.currentTimeMillis(),
-          fallbackChannel = _state.value.activeChannel,
-        )
-        if (parsed != null) {
-          ingestNetwork(parsed)
-        }
-      },
+      onStdoutLine = { line -> ingestTcpdumpLine(line) },
       onStderrLine = { err ->
         if (err.contains("Operation not permitted", ignoreCase = true) ||
           err.contains("No such device", ignoreCase = true)
@@ -192,12 +191,102 @@ class WifiMonitorScanner(
       val parsed = WifiHardwareParser.parseTcpdump80211Line(line, now, fallbackChannel)
       if (parsed != null) {
         ingestNetwork(parsed)
+        blockText.setLength(0)
+        blockText.append(line)
+        blockBssid = parsed.bssid
+      } else {
+        ingestContinuation(line)
       }
     }
   }
 
+  /**
+   * Строка beacon/probe response и её продолжения с Information Element.
+   * tcpdump печатает RSN/WPA IE отдельными строками — собираем их, чтобы узнать защиту.
+   */
+  private fun ingestTcpdumpLine(line: String) {
+    val parsed = WifiHardwareParser.parseTcpdump80211Line(
+      line = line,
+      nowMs = System.currentTimeMillis(),
+      fallbackChannel = _state.value.activeChannel,
+    )
+    if (parsed != null) {
+      blockText.setLength(0)
+      blockText.append(line)
+      blockBssid = parsed.bssid
+      ingestNetwork(parsed)
+      return
+    }
+    ingestContinuation(line)
+  }
+
+  private fun ingestContinuation(line: String) {
+    val bssid = blockBssid ?: return
+    if (line.isBlank()) {
+      blockBssid = null
+      return
+    }
+    val isContinuation = !timestampPrefix.containsMatchIn(line) &&
+      ieKeywords.any { line.contains(it, ignoreCase = true) }
+    if (!isContinuation) return
+
+    blockText.append('\n').append(line)
+    val security = WifiHardwareParser.detectSecurity(blockText.toString())
+    if (security.type == WifiEncryptionType.UNKNOWN) return
+    val existing = networkCache[bssid] ?: return
+    if (existing.encryption == security.type &&
+      existing.cipher == security.cipher &&
+      existing.akm == security.akm
+    ) {
+      return
+    }
+    networkCache[bssid] = existing.copy(
+      encryption = security.type,
+      cipher = security.cipher ?: existing.cipher,
+      akm = security.akm ?: existing.akm,
+      isEnterprise = security.isEnterprise || existing.isEnterprise,
+    )
+    publishNetworks()
+  }
+
+  /** Добавляет сети из системного скана Android (`cmd wifi`): точный MAC и тип защиты. */
+  fun mergeSystemScan(networks: List<ScannedWifiNetwork>) {
+    if (networks.isEmpty()) return
+    for (incoming in networks) {
+      val existing = networkCache[incoming.bssid]
+      networkCache[incoming.bssid] = if (existing == null) {
+        incoming
+      } else {
+        existing.copy(
+          ssid = if (existing.isHiddenSsid) incoming.ssid else existing.ssid,
+          isHiddenSsid = existing.isHiddenSsid && incoming.isHiddenSsid,
+          frequencyMhz = incoming.frequencyMhz ?: existing.frequencyMhz,
+          channel = incoming.channel ?: existing.channel,
+          band = if (incoming.band != "—") incoming.band else existing.band,
+          rssiDbm = incoming.rssiDbm ?: existing.rssiDbm,
+          encryption = if (incoming.encryption != WifiEncryptionType.UNKNOWN) {
+            incoming.encryption
+          } else {
+            existing.encryption
+          },
+          cipher = incoming.cipher ?: existing.cipher,
+          akm = incoming.akm ?: existing.akm,
+          isEnterprise = incoming.isEnterprise || existing.isEnterprise,
+          hasWps = incoming.hasWps || existing.hasWps,
+        )
+      }
+    }
+    publishNetworks(countFrame = false)
+  }
+
+  fun setStatusMessage(message: String) {
+    _state.update { it.copy(statusMessage = message) }
+  }
+
   fun clearNetworks() {
     networkCache.clear()
+    blockText.setLength(0)
+    blockBssid = null
     _state.update {
       it.copy(
         allNetworks = emptyList(),
@@ -284,12 +373,16 @@ class WifiMonitorScanner(
         cipher = incoming.cipher ?: existing.cipher,
         akm = incoming.akm ?: existing.akm,
         isEnterprise = incoming.isEnterprise || existing.isEnterprise,
+        hasWps = incoming.hasWps || existing.hasWps,
         frameCount = existing.frameCount + 1,
         lastSeenMs = incoming.lastSeenMs,
       )
     }
     networkCache[incoming.bssid] = merged
+    publishNetworks()
+  }
 
+  private fun publishNetworks(countFrame: Boolean = true) {
     _state.update { state ->
       val allSorted = applyFilterAndSort(
         networkCache.values.toList(),
@@ -300,7 +393,7 @@ class WifiMonitorScanner(
       state.copy(
         allNetworks = allSorted,
         visibleNetworks = visible,
-        capturedFramesCount = state.capturedFramesCount + 1,
+        capturedFramesCount = if (countFrame) state.capturedFramesCount + 1 else state.capturedFramesCount,
       )
     }
   }

@@ -180,7 +180,8 @@ fun WpsPixieSection(
       ) {
         FilledTonalButton(
           onClick = onScan,
-          enabled = !busy && toolsReady && tools.canScan,
+          // wash может быть недоступен — тогда скан берёт список из системного скана Android.
+          enabled = !busy && toolsReady,
           modifier = Modifier
             .weight(1f)
             .heightIn(min = 48.dp)
@@ -225,9 +226,18 @@ fun WpsPixieSection(
         )
       }
 
+      Text(
+        text = "ВЫБЕРИТЕ СЕТЬ ДЛЯ ТЕСТА",
+        style = MaterialTheme.typography.labelSmall.copy(
+          fontWeight = FontWeight.SemiBold,
+          letterSpacing = 1.sp,
+        ),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
       if (state.accessPoints.isEmpty()) {
         HintBox(
-          text = "WPS-точек пока нет. Включите Monitor Mode и нажмите «Сканировать WPS» (нужен wash).",
+          text = "Сетей пока нет. Нажмите «Сканировать WPS»: список берётся из системного скана Android и из wash.",
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           background = diagColors.mutedSurface,
         )
@@ -242,6 +252,13 @@ fun WpsPixieSection(
             )
           }
         }
+        Text(
+          text = state.selectedAccessPoint?.let { "Выбрано: ${it.displayName} · ${it.bssid}" }
+            ?: "Нажмите на сеть, чтобы выбрать её.",
+          style = MaterialTheme.typography.labelSmall,
+          color = if (state.selectedAccessPoint != null) MaterialTheme.colorScheme.primary
+          else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
       }
 
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -740,10 +757,13 @@ private fun WpsApRow(
         )
         Text(
           text = buildString {
+            append("MAC ")
             append(ap.bssid)
             ap.channel?.let { append(" · CH $it") }
             ap.rssiDbm?.let { append(" · $it dBm") }
-            append(" · WPS ${ap.wpsVersion}")
+            val wps = if (ap.wpsVersion.isBlank() || ap.wpsVersion == "?") "не виден" else ap.wpsVersion
+            append(" · WPS $wps")
+            if (ap.securityLabel.isNotBlank()) append(" · ${ap.securityLabel}")
             if (ap.vendor.isNotBlank()) append(" · ${ap.vendor}")
           },
           style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),

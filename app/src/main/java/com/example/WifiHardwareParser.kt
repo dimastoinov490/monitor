@@ -159,6 +159,8 @@ data class ScannedWifiNetwork(
   /** Способ проверки ключа: PSK, SAE, 802.1X, OWE; null — не видно из кадра. */
   val akm: String? = null,
   val isEnterprise: Boolean = false,
+  /** Роутер объявил WPS в возможностях сети. */
+  val hasWps: Boolean = false,
   val frameCount: Int = 1,
   val lastSeenMs: Long = System.currentTimeMillis(),
 )
@@ -565,6 +567,56 @@ object WifiHardwareParser {
     else -> "—"
   }
 
+  /** Флаг WPS из строки возможностей Android: `[WPA2-PSK-CCMP][ESS][WPS]`. */
+  fun androidFlagsHaveWps(flags: String): Boolean =
+    Regex("""\[WPS\]""", RegexOption.IGNORE_CASE).containsMatchIn(flags)
+
+  private val CMD_WIFI_SCAN_ROW = Regex(
+    """(?m)^([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\s+(\d{4,5})\s+(-?\d{1,3})\s+([0-9.]+)\s+(.*?)\s*(\[[^\]]*\](?:\[[^\]]*\])*)\s*$""",
+  )
+
+  /**
+   * Парсит `cmd wifi list-scan-results`: BSSID, Frequency, RSSI, Age, SSID, Flags.
+   * Даёт настоящий MAC роутера и защиту из системного кеша Android.
+   */
+  fun parseCmdWifiScanResults(
+    output: String,
+    nowMs: Long = System.currentTimeMillis(),
+  ): List<ScannedWifiNetwork> {
+    if (output.isBlank()) return emptyList()
+    val rows = mutableListOf<ScannedWifiNetwork>()
+    for (line in output.lineSequence()) {
+      val match = CMD_WIFI_SCAN_ROW.find(line.trim()) ?: continue
+      val bssid = match.groupValues[1].uppercase()
+      val frequency = match.groupValues[2].toIntOrNull() ?: continue
+      val rssi = match.groupValues[3].toIntOrNull()?.takeIf { it in -110..0 }
+      val rawSsid = match.groupValues[4].trim()
+      val flags = match.groupValues[5]
+      val hidden = rawSsid.isBlank() ||
+        rawSsid.equals("<unknown ssid>", ignoreCase = true) ||
+        rawSsid.equals("<hidden>", ignoreCase = true)
+      val security = detectSecurity(flags)
+      val channel = frequencyToChannel(frequency)
+      rows += ScannedWifiNetwork(
+        bssid = bssid,
+        ssid = if (hidden) "<скрытая сеть>" else rawSsid,
+        isHiddenSsid = hidden,
+        frequencyMhz = frequency,
+        channel = channel,
+        band = bandForFrequencyOrChannel(frequency, channel),
+        rssiDbm = rssi,
+        encryption = security.type,
+        cipher = security.cipher,
+        akm = security.akm,
+        isEnterprise = security.isEnterprise,
+        hasWps = androidFlagsHaveWps(flags),
+        frameCount = 1,
+        lastSeenMs = nowMs,
+      )
+    }
+    return rows.distinctBy { it.bssid }
+  }
+
   /**
    * Парсит строку вывода `tcpdump -l -n -e -v -i <iface>` (radiotap + 802.11 Beacon / Probe Response).
    * Извлекает BSSID, SSID, частоту/канал, RSSI (dBm) и тип шифрования (Open/WEP/WPA/WPA2/WPA3).
@@ -615,6 +667,7 @@ object WifiHardwareParser {
       cipher = security.cipher,
       akm = security.akm,
       isEnterprise = security.isEnterprise,
+      hasWps = Regex("""\bWPS\b""").containsMatchIn(trimmed.uppercase()),
       frameCount = 1,
       lastSeenMs = nowMs,
     )
@@ -639,7 +692,10 @@ object WifiHardwareParser {
       hasWpa2 && hasWpa1 -> WifiEncryptionType.WPA_WPA2
       hasWpa2 -> WifiEncryptionType.WPA2
       hasWpa1 -> WifiEncryptionType.WPA
-      hasWep || hasPrivacy -> WifiEncryptionType.WEP
+      hasWep -> WifiEncryptionType.WEP
+      // PRIVACY без текста RSN/WPA: шифрование есть, деталей IE нет.
+      // Почти всегда это WPA2, поэтому не показываем ложный WEP.
+      hasPrivacy -> WifiEncryptionType.WPA2
       else -> WifiEncryptionType.OPEN
     }
 

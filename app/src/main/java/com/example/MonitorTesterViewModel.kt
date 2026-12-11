@@ -337,13 +337,11 @@ class MonitorTesterViewModel(
     if (modeController.isSwitchInProgress || _uiState.value.isRunningDiagnostics) return
     wpsJob?.cancel()
     wpsJob = viewModelScope.launch {
-      val target = ensureMonitorForWps("WPS-скан") ?: return@launch
-      monitorScanner.stop(logger)
       _uiState.update {
         it.copy(
           wps = it.wps.copy(
             isScanning = true,
-            status = "Сканирование WPS-точек на ${target.first.interfaceName}…",
+            status = "Сканирование сетей…",
             log = emptyList(),
             result = null,
             scanRawOutput = "",
@@ -351,21 +349,48 @@ class MonitorTesterViewModel(
         )
       }
       try {
-        val iface = target.first.interfaceName ?: return@launch
-        val result = wpsManager.scanAccessPoints(
-          iface = iface,
-          logger = logger,
-          onLine = { line -> appendWpsLog(listOf(line)) },
-        )
+        // 1. Системный скан Android: даёт MAC роутера и верную защиту
+        // даже без monitor mode и без wash.
+        val systemNetworks = runSystemWifiScan()
+        if (systemNetworks.isNotEmpty()) {
+          monitorScanner.mergeSystemScan(systemNetworks)
+          appendWpsLog(listOf("Системный скан Android: ${systemNetworks.size} сетей"))
+        }
+        val systemPoints = systemNetworks.map { it.toWpsAccessPoint() }
+
+        // 2. wash в monitor mode — уточняет WPS-версию и блокировку.
+        val target = ensureMonitorForWps("WPS-скан")
+        val washPoints = if (target == null) {
+          emptyList()
+        } else {
+          monitorScanner.stop(logger)
+          val iface = target.first.interfaceName
+          if (iface.isNullOrBlank()) {
+            emptyList()
+          } else {
+            wpsManager.scanAccessPoints(
+              iface = iface,
+              logger = logger,
+              onLine = { line -> appendWpsLog(listOf(line)) },
+            ).also { appendWpsLog(listOf(it.message)) }.accessPoints
+          }
+        }
+
+        val merged = mergeWpsSources(washPoints, systemPoints)
+        val message = when {
+          merged.isEmpty() -> "Сети не найдены. Проверьте, что Wi-Fi включён, и нажмите «Сканировать WPS» ещё раз."
+          target == null -> "Monitor Mode не включён. Показаны сети из системного скана Android (${merged.size}). Атака Pixie Dust требует monitor mode."
+          washPoints.isEmpty() -> "wash не дал WPS-точек. Показаны сети из системного скана Android (${merged.size})."
+          else -> "Найдено WPS-точек: ${washPoints.size}${if (merged.size > washPoints.size) " · всего сетей: ${merged.size}" else ""}"
+        }
         _uiState.update { state ->
           state.copy(
             wps = state.wps.copy(
               isScanning = false,
-              accessPoints = result.accessPoints,
+              accessPoints = merged,
               selectedBssid = state.wps.selectedBssid
-                ?.takeIf { bssid -> result.accessPoints.any { it.bssid == bssid } },
-              status = result.message,
-              scanRawOutput = result.rawOutput,
+                ?.takeIf { bssid -> merged.any { it.bssid == bssid } },
+              status = message,
             ),
           )
         }
@@ -378,6 +403,54 @@ class MonitorTesterViewModel(
         _uiState.update { it.copy(wps = it.wps.copy(isScanning = false)) }
       }
     }
+  }
+
+  /** Системный скан Android через root-shell: MAC (BSSID) и защита из WiFi-сервиса. */
+  private suspend fun runSystemWifiScan(): List<ScannedWifiNetwork> = withContext(Dispatchers.IO) {
+    shellExecutor.executeRoot("cmd wifi start-scan 2>/dev/null", timeoutMs = 5_000L)
+      .also { logger.logAfter(it, stepLabel = "Скан Android") }
+    delay(2_500L)
+    val result = shellExecutor.executeRoot("cmd wifi list-scan-results 2>/dev/null", timeoutMs = 8_000L)
+    logger.logAfter(result, stepLabel = "Скан Android")
+    WifiHardwareParser.parseCmdWifiScanResults(result.stdout)
+  }
+
+  private fun ScannedWifiNetwork.toWpsAccessPoint(): WpsAccessPoint = WpsAccessPoint(
+    bssid = bssid,
+    ssid = if (isHiddenSsid) "" else ssid,
+    channel = channel,
+    rssiDbm = rssiDbm,
+    wpsVersion = if (hasWps) "WPS" else "?",
+    locked = false,
+    vendor = "",
+    securityLabel = encryption.label,
+    fromSystemScan = true,
+  )
+
+  private fun mergeWpsSources(
+    washPoints: List<WpsAccessPoint>,
+    systemPoints: List<WpsAccessPoint>,
+  ): List<WpsAccessPoint> {
+    val byBssid = LinkedHashMap<String, WpsAccessPoint>()
+    washPoints.forEach { byBssid[it.bssid] = it }
+    systemPoints.forEach { point ->
+      val existing = byBssid[point.bssid]
+      byBssid[point.bssid] = if (existing == null) {
+        point
+      } else {
+        existing.copy(
+          ssid = existing.ssid.ifBlank { point.ssid },
+          channel = existing.channel ?: point.channel,
+          rssiDbm = existing.rssiDbm ?: point.rssiDbm,
+          securityLabel = existing.securityLabel.ifBlank { point.securityLabel },
+        )
+      }
+    }
+    return byBssid.values.sortedWith(
+      compareByDescending<WpsAccessPoint> { it.wpsVersion == "WPS" }
+        .thenByDescending { !it.fromSystemScan }
+        .thenByDescending { it.rssiDbm ?: Int.MIN_VALUE },
+    )
   }
 
   fun startPixieDustAttack(
@@ -1255,12 +1328,21 @@ class MonitorTesterViewModel(
       val iface = hw.interfaceName
       val tcpdumpTool = tools["tcpdump"]
 
-      if (iface.isNullOrBlank()) {
-        logger.logNote("Встроенный Wi-Fi интерфейс не найден — сканирование невозможно", isError = true)
-        return@launch
-      }
-      if (tcpdumpTool?.isAvailable != true) {
-        logger.logNote("Утилита tcpdump не найдена — сканирование 802.11 недоступно", isError = true)
+      if (iface.isNullOrBlank() || tcpdumpTool?.isAvailable != true) {
+        val reason = if (iface.isNullOrBlank()) {
+          "Встроенный Wi-Fi интерфейс не найден."
+        } else {
+          "Утилита tcpdump не найдена."
+        }
+        logger.logNote(reason, isError = true)
+        // Без tcpdump показываем хотя бы системный скан Android.
+        val networks = runSystemWifiScan()
+        if (networks.isNotEmpty()) {
+          monitorScanner.mergeSystemScan(networks)
+          monitorScanner.setStatusMessage("$reason Показаны сети из системного скана Android: ${networks.size}.")
+        } else {
+          monitorScanner.setStatusMessage("$reason Системный скан тоже пуст.")
+        }
         return@launch
       }
 
@@ -1310,6 +1392,18 @@ class MonitorTesterViewModel(
         tcpdumpTool = tcpdumpTool,
         logger = logger,
       )
+      launchSystemScanEnrichment()
+    }
+  }
+
+  /** Дополняет список сетей системным сканом: точный MAC роутера и тип защиты. */
+  private fun launchSystemScanEnrichment() {
+    viewModelScope.launch {
+      val networks = runSystemWifiScan()
+      if (networks.isNotEmpty()) {
+        monitorScanner.mergeSystemScan(networks)
+        logger.logNote("Системный скан Android: ${networks.size} сетей (MAC и защита)")
+      }
     }
   }
 
