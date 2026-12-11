@@ -55,6 +55,12 @@ class WifiMonitorScanner(
   val state: StateFlow<ScannerUiState> = _state.asStateFlow()
 
   private val networkCache = ConcurrentHashMap<String, ScannedWifiNetwork>()
+
+  /** BSSID → набор MAC клиентов, чьи кадры пойманы в эфире. */
+  private val clientCache = ConcurrentHashMap<String, MutableSet<String>>()
+  private val bssidField = Regex("""\bBSSID:([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})""")
+  private val daField = Regex("""\bDA:([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})""")
+  private val saField = Regex("""\bSA:([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})""")
   private var streamHandle: StreamingProcessHandle? = null
   private var channelHopJob: Job? = null
   private var currentIface: String = "wlan0"
@@ -88,6 +94,7 @@ class WifiMonitorScanner(
     currentIface = iface
     currentIwTool = iwTool
     networkCache.clear()
+    clientCache.clear()
 
     val channels = buildAvailableChannels(hardware)
     // -v -v нужен, чтобы tcpdump печатал RSN/WPA Information Element (тип защиты).
@@ -188,6 +195,7 @@ class WifiMonitorScanner(
     if (stdout.isBlank()) return
     val now = System.currentTimeMillis()
     for (line in stdout.lineSequence()) {
+      trackClients(line)
       val parsed = WifiHardwareParser.parseTcpdump80211Line(line, now, fallbackChannel)
       if (parsed != null) {
         ingestNetwork(parsed)
@@ -205,6 +213,7 @@ class WifiMonitorScanner(
    * tcpdump печатает RSN/WPA IE отдельными строками — собираем их, чтобы узнать защиту.
    */
   private fun ingestTcpdumpLine(line: String) {
+    trackClients(line)
     val parsed = WifiHardwareParser.parseTcpdump80211Line(
       line = line,
       nowMs = System.currentTimeMillis(),
@@ -285,6 +294,7 @@ class WifiMonitorScanner(
 
   fun clearNetworks() {
     networkCache.clear()
+    clientCache.clear()
     blockText.setLength(0)
     blockBssid = null
     _state.update {
@@ -382,10 +392,46 @@ class WifiMonitorScanner(
     publishNetworks()
   }
 
+  /**
+   * Считает клиентов точки по адресам кадров: SA и DA, кроме самого BSSID,
+   * широковещательных и групповых MAC. Ключ клиента — его MAC.
+   */
+  private fun trackClients(line: String) {
+    val bssid = bssidField.find(line)?.groupValues?.get(1)?.uppercase() ?: return
+    if (bssid == "FF:FF:FF:FF:FF:FF" || bssid == "00:00:00:00:00:00") return
+    val addresses = buildList {
+      daField.find(line)?.groupValues?.get(1)?.let { add(it) }
+      saField.find(line)?.groupValues?.get(1)?.let { add(it) }
+    }
+    if (addresses.isEmpty()) return
+
+    val known = networkCache[bssid]
+    val clients = clientCache.getOrPut(bssid) { ConcurrentHashMap.newKeySet() }
+    var added = false
+    for (raw in addresses) {
+      val mac = raw.uppercase()
+      if (mac == bssid) continue
+      if (isGroupMac(mac)) continue
+      if (clients.add(mac)) added = true
+    }
+    if (!added || known == null) return
+
+    networkCache[bssid] = known.copy(clientCount = clients.size)
+    publishNetworks(countFrame = false)
+  }
+
+  private fun isGroupMac(mac: String): Boolean {
+    val firstOctet = mac.substringBefore(':').toIntOrNull(16) ?: return true
+    return firstOctet and 0x01 != 0
+  }
+
   private fun publishNetworks(countFrame: Boolean = true) {
     _state.update { state ->
       val allSorted = applyFilterAndSort(
-        networkCache.values.toList(),
+        networkCache.values.map { net ->
+          val clients = clientCache[net.bssid]?.size ?: 0
+          if (clients == net.clientCount) net else net.copy(clientCount = clients)
+        },
         BandFilter.ALL,
         state.sortOrder,
       )

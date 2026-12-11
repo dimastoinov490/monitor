@@ -161,6 +161,8 @@ data class ScannedWifiNetwork(
   val isEnterprise: Boolean = false,
   /** Роутер объявил WPS в возможностях сети. */
   val hasWps: Boolean = false,
+  /** Сколько разных MAC клиентов поймано в эфире на этой сети (только monitor mode). */
+  val clientCount: Int = 0,
   val frameCount: Int = 1,
   val lastSeenMs: Long = System.currentTimeMillis(),
 )

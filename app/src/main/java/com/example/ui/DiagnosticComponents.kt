@@ -1080,12 +1080,14 @@ private fun SecuritySummaryLine(
     "${type.label}: $n"
   }
   val wpsCount = networks.count { wpsEnabledBssids.contains(it.bssid) }
-  if (parts.isEmpty() && wpsCount == 0) return
+  val clientsInAir = networks.sumOf { it.clientCount }
+  if (parts.isEmpty() && wpsCount == 0 && clientsInAir == 0) return
   Text(
     text = buildString {
       append("Защита в эфире — ")
       append(parts.joinToString(" · ").ifBlank { "нет данных" })
       if (wpsCount > 0) append(" · WPS включён: $wpsCount")
+      if (clientsInAir > 0) append(" · клиентов в эфире: $clientsInAir")
     },
     style = MaterialTheme.typography.labelSmall,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1220,6 +1222,15 @@ private fun ScannedNetworkRow(
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.testTag("network_security_detail"),
       )
+
+      if (network.clientCount > 0) {
+        Text(
+          text = "Клиентов в эфире: ${network.clientCount} (посчитано по MAC кадров)",
+          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = diagColors.success,
+          modifier = Modifier.testTag("network_client_count"),
+        )
+      }
     }
   }
 }
