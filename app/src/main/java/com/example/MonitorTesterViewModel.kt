@@ -355,7 +355,7 @@ class MonitorTesterViewModel(
     }
   }
 
-  /** Один раз распаковывает встроенное Alpine-окружение (Python, wifite, aircrack-ng). */
+  /** Один раз распаковывает встроенное Kali-окружение (Python, wifite, aircrack-ng, reaver, pixiewps). */
   fun prepareLinuxEnvironment() {
     val ctx = appContext ?: run {
       appendWpsCrackLog(listOf("Нет доступа к файлам приложения: окружение не распаковать."))
@@ -364,7 +364,7 @@ class MonitorTesterViewModel(
     if (_uiState.value.wps.isLinuxPreparing) return
     viewModelScope.launch {
       _uiState.update {
-        it.copy(wps = it.wps.copy(isLinuxPreparing = true, linuxStatus = "Распаковка Alpine…"))
+        it.copy(wps = it.wps.copy(isLinuxPreparing = true, linuxStatus = "Распаковка Kali…"))
       }
       try {
         val result = linuxEnvironment.prepare(

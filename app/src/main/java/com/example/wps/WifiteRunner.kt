@@ -24,7 +24,7 @@ data class WifiteResult(
  * Запуск wifite по выбранной сети:
  * `wifite -i <iface> -b <BSSID> [-c CH] --wpa --no-wps --kill --nodeauths --dict <словарь>`.
  *
- * Сначала пробует встроенное Linux-окружение (Alpine + Python + wifite), затем wifite из Termux.
+ * Сначала пробует встроенное Linux-окружение (Kali + Python + wifite), затем wifite из Termux.
  */
 class WifiteRunner(
   private val shellExecutor: ShellExecutor,
@@ -55,6 +55,7 @@ class WifiteRunner(
       bssid: String,
       channel: Int?,
       wordlistPath: String,
+      crackAfterCapture: Boolean = false,
     ): String = buildString {
       append("-i \"")
       append(iface)
@@ -67,7 +68,9 @@ class WifiteRunner(
         append(" ")
         if (channel >= 32) append("-5 ")
       }
-      append("--wpa --no-wps --kill --nodeauths --dict \"")
+      append("--wpa --no-wps --kill --nodeauths")
+      if (crackAfterCapture) append(" --crack")
+      append(" --dict \"")
       append(wordlistPath)
       append("\"")
     }
@@ -117,8 +120,9 @@ class WifiteRunner(
 
     val args = buildArgs(iface, bssid, channel, dictPath)
     val cmd = if (linuxReady) {
-      onLine("[linux] Запуск wifite во встроенном Alpine (chroot).")
-      linuxEnvironment?.wrap("cd /root && /usr/bin/wifite $args")
+      val chrootArgs = buildArgs(iface, bssid, channel, dictPath, crackAfterCapture = true)
+      onLine("[linux] Запуск wifite во встроенном Kali (chroot).")
+      linuxEnvironment?.wrap("cd /root && /usr/sbin/wifite $chrootArgs")
         ?: return@withContext fail("Linux-окружение недоступно.")
     } else {
       val base = termuxWifite?.formatInvocation(args) ?: return@withContext fail("wifite не найден.")

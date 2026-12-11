@@ -19,9 +19,10 @@ data class LinuxPrepareResult(
 )
 
 /**
- * Встроенное Linux-окружение (Alpine Linux, arm64) из `assets/linux/alpine-arm64.tar.gz`.
+ * Встроенное Linux-окружение (Kali Linux, arm64) из `assets/linux/kali-arm64.rootfs`.
  *
- * Внутри: Python 3, wifite, aircrack-ng (`airodump-ng`, `aireplay-ng`, `aircrack-ng`), iw.
+ * Внутри: Python 3, wifite 3.0, aircrack-ng (`airodump-ng`, `aireplay-ng`, `aircrack-ng`),
+ * reaver, pixiewps, iw, net-tools.
  * Ставится один раз в `/data/local/tmp/wm_linux/root`, запускается через `chroot`.
  * Нужен root: без него `chroot` не работает.
  */
@@ -32,8 +33,8 @@ class LinuxEnvironment(
     const val BASE_DIR = "/data/local/tmp/wm_linux"
     const val ROOT_DIR = "$BASE_DIR/root"
     const val MARKER = "$ROOT_DIR/.wm_ready"
-    const val ASSET_NAME = "linux/alpine-arm64.rootfs"
-    const val CACHE_FILE = "alpine-arm64.tar.gz"
+    const val ASSET_NAME = "linux/kali-arm64.rootfs"
+    const val CACHE_FILE = "kali-arm64.tar.gz"
     const val CHROOT_PATH =
       "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
   }
@@ -74,8 +75,8 @@ class LinuxEnvironment(
     onLine("[linux] Архив: ${assetFile.length() / 1024 / 1024} МБ")
     val freeKb = shellExecutor.executeRoot("df -k /data/local/tmp | tail -n 1 | awk '{print \$4}'", timeoutMs = 5_000L)
       .stdout.trim().toLongOrNull()
-    if (freeKb != null && freeKb < 120_000L) {
-      return@withContext done(false, "Мало места: нужно около 120 МБ, есть ${freeKb / 1024} МБ")
+    if (freeKb != null && freeKb < 700_000L) {
+      return@withContext done(false, "Мало места: нужно около 700 МБ, есть ${freeKb / 1024} МБ")
     }
 
     val cmd = buildString {
@@ -88,12 +89,12 @@ class LinuxEnvironment(
     }
     logger?.logBefore("Распаковка Linux-окружения: $cmd")
     onLine("[linux] Распаковка…")
-    val res = shellExecutor.executeRoot(cmd, timeoutMs = 180_000L)
+    val res = shellExecutor.executeRoot(cmd, timeoutMs = 300_000L)
     logger?.logAfter(res, stepLabel = "Linux окружение")
 
     val ok = isPrepared()
     if (ok) {
-      done(true, "Окружение готово: Alpine, Python, wifite, aircrack-ng")
+      done(true, "Окружение готово: Kali, Python, wifite, aircrack-ng, reaver, pixiewps")
     } else {
       val detail = listOf(res.stderr, res.stdout).firstOrNull { it.isNotBlank() }
         ?.lineSequence()?.lastOrNull { it.isNotBlank() } ?: "нет вывода"
@@ -124,10 +125,13 @@ class LinuxEnvironment(
     append("exit \$rc")
   }
 
-  /** Быстрая проверка: chroot ищет python3 и wifite. */
+  /** Быстрая проверка: chroot ищет python3, wifite, reaver и aircrack-ng. */
   suspend fun selfCheck(): ShellResult = shellExecutor.executeRoot(
-    wrap("/bin/sh -c 'python3 --version; wifite --help 2>&1 | head -n 3; aircrack-ng --help 2>&1 | head -n 1'"),
-    timeoutMs = 30_000L,
+    wrap(
+      "/bin/sh -c 'python3 --version; wifite --version 2>&1 | head -n 1; " +
+        "reaver -h 2>&1 | head -n 1; aircrack-ng --help 2>&1 | head -n 1'",
+    ),
+    timeoutMs = 60_000L,
   )
 
   /** Запуск команды внутри окружения с потоковым выводом. */

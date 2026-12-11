@@ -579,15 +579,15 @@ fun WpsPixieSection(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Text(
-              text = "Linux окружение · Alpine",
+              text = "Linux окружение · Kali",
               style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
               color = MaterialTheme.colorScheme.onSurface,
             )
-            ToolPill("linux", state.linuxReady, if (state.linuxReady) "Alpine" else null)
+            ToolPill("linux", state.linuxReady, if (state.linuxReady) "Kali" else null)
           }
           Text(
-            text = "Внутри APK: Alpine Linux, Python 3, wifite, aircrack-ng. " +
-              "Распаковка нужна один раз (около 50 МБ). Нужен root.",
+            text = "Внутри APK: Kali Linux, Python 3, wifite, aircrack-ng, reaver, pixiewps. " +
+              "Распаковка нужна один раз (около 220 МБ) и требует около 700 МБ свободного места. Нужен root.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -647,7 +647,7 @@ fun WpsPixieSection(
           }
           Text(
             text = "Атакует выбранную сеть: ловит рукопожатие и подбирает пароль по словарю. " +
-              "Работает из встроенного Alpine или из Termux.",
+              "Работает из встроенного Kali или из Termux.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
