@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -105,47 +107,56 @@ fun WpsPixieSection(
       modifier = Modifier.padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+      Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.primaryContainer,
       ) {
         Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          modifier = Modifier.weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Icon(
-            imageVector = Icons.Rounded.Security,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp),
-          )
-          Column {
-            Text(
-              text = "WPS · Pixie Dust",
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-              text = "reaver -K 1 + встроенный pixiewps",
-              style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+          Box(
+            modifier = Modifier
+              .size(36.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .background(MaterialTheme.colorScheme.primary),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Security,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onPrimary,
+              modifier = Modifier.size(20.dp),
             )
           }
-        }
-        TextButton(
-          onClick = onRefreshTools,
-          enabled = !busy,
-          modifier = Modifier.testTag("wps_refresh_tools_button"),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Refresh,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(modifier = Modifier.width(4.dp))
-          Text(text = "Проверить")
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "WPS · Pixie Dust",
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Text(
+              text = "reaver + pixiewps",
+              style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+              color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+            )
+          }
+          TextButton(
+            onClick = onRefreshTools,
+            enabled = !busy,
+            modifier = Modifier.testTag("wps_refresh_tools_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Refresh,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(text = "Проверить")
+          }
         }
       }
 
@@ -233,52 +244,52 @@ fun WpsPixieSection(
         }
       }
 
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-          text = "Вариант атаки",
-          style = MaterialTheme.typography.labelSmall,
+          text = "РЕЖИМ АТАКИ",
+          style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.sp,
+          ),
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          FilterChip(
-            selected = attackMode == PixieAttackMode.DUST && !lockPlus,
+          ModeCard(
+            title = "Pixie Dust",
+            points = listOf("reaver -K 1", "быстрый"),
+            selected = attackMode == PixieAttackMode.DUST,
+            accent = MaterialTheme.colorScheme.primary,
+            enabled = !busy,
             onClick = { attackMode = PixieAttackMode.DUST },
-            enabled = !busy,
-            label = { Text("Pixie Dust", style = MaterialTheme.typography.labelSmall) },
-            modifier = Modifier.testTag("wps_mode_dust"),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("wps_mode_dust"),
           )
-          FilterChip(
-            selected = attackMode == PixieAttackMode.FORCE && !lockPlus,
+          ModeCard(
+            title = "Force",
+            points = listOf("pixiewps --force", "дольше"),
+            selected = attackMode == PixieAttackMode.FORCE,
+            accent = diagColors.warning,
+            enabled = !busy,
             onClick = { attackMode = PixieAttackMode.FORCE },
-            enabled = !busy,
-            label = { Text("Pixie Dust Force", style = MaterialTheme.typography.labelSmall) },
-            modifier = Modifier.testTag("wps_mode_force"),
-          )
-          FilterChip(
-            selected = lockPlus,
-            onClick = { lockPlus = !lockPlus },
-            enabled = !busy,
-            label = { Text("lock+", style = MaterialTheme.typography.labelSmall) },
-            modifier = Modifier.testTag("wps_attack_force_button"),
+            modifier = Modifier
+              .weight(1f)
+              .testTag("wps_mode_force"),
           )
         }
-        Text(
-          text = if (attackMode == PixieAttackMode.FORCE) {
-            "Force: pixiewps --force — полный перебор даты для RTL819x. Дольше, но ловит точки, которые не сработали обычным режимом."
-          } else {
-            "Обычный Pixie Dust: reaver -K 1, режимы Ralink / eCos / RTL819x."
-          },
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
       }
 
+      val runAccent = if (attackMode == PixieAttackMode.FORCE) {
+        diagColors.warning
+      } else {
+        MaterialTheme.colorScheme.primary
+      }
       Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Button(
@@ -290,15 +301,15 @@ fun WpsPixieSection(
             .testTag("wps_attack_button"),
           shape = MaterialTheme.shapes.medium,
           colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
+            containerColor = runAccent,
+            contentColor = Color.White,
           ),
         ) {
           if (state.isAttacking) {
             CircularProgressIndicator(
               modifier = Modifier.size(18.dp),
               strokeWidth = 2.dp,
-              color = MaterialTheme.colorScheme.onPrimary,
+              color = Color.White,
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(text = if (attackMode == PixieAttackMode.FORCE) "Pixie Dust Force…" else "Pixie Dust…")
@@ -312,6 +323,13 @@ fun WpsPixieSection(
             Text(text = if (attackMode == PixieAttackMode.FORCE) "Запустить Force" else "Pixie Dust атака")
           }
         }
+        FilterChip(
+          selected = lockPlus,
+          onClick = { lockPlus = !lockPlus },
+          enabled = !busy,
+          label = { Text("lock+", style = MaterialTheme.typography.labelSmall) },
+          modifier = Modifier.testTag("wps_attack_force_button"),
+        )
       }
 
       Surface(
@@ -583,6 +601,82 @@ fun WpsPixieSection(
               )
             }
           }
+        }
+      }
+    }
+  }
+}
+
+/** Карточка режима атаки: точка-радио, название и короткие пункты. */
+@Composable
+private fun ModeCard(
+  title: String,
+  points: List<String>,
+  selected: Boolean,
+  accent: Color,
+  enabled: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val diagColors = LocalDiagnosticColors.current
+  Surface(
+    shape = MaterialTheme.shapes.medium,
+    color = if (selected) accent.copy(alpha = 0.10f) else diagColors.mutedSurface,
+    border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) accent else diagColors.cardBorder),
+    modifier = modifier.clickable(enabled = enabled, onClick = onClick),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(10.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .size(14.dp)
+            .clip(CircleShape)
+            .border(2.dp, if (selected) accent else diagColors.cardBorder, CircleShape),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (selected) {
+            Box(
+              modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(accent),
+            )
+          }
+        }
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+          color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      points.forEach { point ->
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(4.dp)
+              .clip(CircleShape)
+              .background(accent.copy(alpha = 0.8f)),
+          )
+          Text(
+            text = point,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
     }
